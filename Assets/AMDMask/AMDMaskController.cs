@@ -1,0 +1,281 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
+
+public enum MaskMode { Off = 0, V1 = 1, NEIStyle = 2 }
+public enum LockTo { Gaze, Head }
+
+/// <summary>
+/// Sends the AMD mask shader everything it needs, every frame: where each eye is looking
+/// (in that eye's own screen coordinates) and the mask settings in degrees.
+///
+/// Per-eye: when the gaze source measures each eye separately, each eye's patch follows
+/// that eye's own line of sight, as in the original design. When the source only has one
+/// combined ray (OpenXR eye gaze profile, mouse), each eye's patch is centred on where
+/// that ray lands in the scene instead.
+///
+/// Values go out as global shader properties (_AMD_*), not onto the material, so the
+/// material asset never changes in play mode and doesn't show up in git.
+/// With no AMDMaskController in a scene, _AMD_Mode stays 0 and the pass changes nothing,
+/// so Yve's scenes look exactly as before even though the renderer feature is installed.
+/// </summary>
+public sealed class AMDMaskController : MonoBehaviour
+{
+    [Tooltip("The XR camera: XR Origin > Camera Offset > Main Camera.")]
+    public Camera xrCamera;
+
+    [Tooltip("A component implementing IGazeSource: AutoGazeSource, OpenXRGazeSource or MouseGazeSource.")]
+    public MonoBehaviour gazeSource;
+
+    public MaskMode mode = MaskMode.V1;
+    public LockTo lockTo = LockTo.Gaze;
+
+    [Header("Settled v1 values (degrees)")]
+    public float scotomaDiameter = 10f;
+    public float edge = 1f;
+    [Range(0, 1)] public float greyMix = 0.10f;
+    public float warpWidth = 3f, warpAmplitude = 0.2f, warpWavelength = 2f;
+    public float blurOuterRadius = 10f;
+    [Tooltip("Blur radius at the scotoma edge. Not in the plan: a placeholder to tune by eye.")]
+    public float blurPeak = 0.6f;
+    [Range(0, 0.3f)] public float irregularity = 0.15f;
+    [Tooltip("Same seed = same shape, so the shape stays fixed for a session.")]
+    public int shapeSeed = 1;
+
+    [Header("Aid: scotoma-border outline")]
+    [Range(0, 1)] public float border = 0f;   // 0 = off, ~0.4 = faint
+
+    [Header("Combined-gaze fallback (only when the source has no per-eye data)")]
+    [Tooltip("The combined gaze ray is cast against these colliders to find what you're looking at; " +
+             "each eye's patch is centred on that point.")]
+    public LayerMask fixationLayers = Physics.DefaultRaycastLayers;
+    public float maxFixationDistance = 20f;
+    [Tooltip("Used when the combined ray hits nothing (metres).")]
+    public float defaultFixationDistance = 2f;
+
+    [Header("Testing")]
+    [Tooltip("Right controller B (or M on the keyboard) cycles Off > Gaze-locked > Head-locked > NEI-style.")]
+    public bool cycleWithButton = true;
+    [Tooltip("Ignore per-eye data and use the combined-gaze fallback, to compare the two.")]
+    public bool forceCombinedGaze;
+
+    [Header("Debug")]
+    public bool flipY;
+    public bool showGazeCross;
+    [Tooltip("Read-only: true while the mask is following each eye separately.")]
+    [SerializeField] bool perEyeActive;
+
+    /// <summary>True while each eye's patch follows that eye's own gaze (for logging).</summary>
+    public bool PerEyeActive => perEyeActive;
+
+    // Global shader property ids (must match AMDGazeMask.shader).
+    static readonly int GazeTanL = Shader.PropertyToID("_AMD_GazeTanL");
+    static readonly int GazeTanR = Shader.PropertyToID("_AMD_GazeTanR");
+    static readonly int ProjL = Shader.PropertyToID("_AMD_ProjL");
+    static readonly int ProjR = Shader.PropertyToID("_AMD_ProjR");
+    static readonly int ShapeA = Shader.PropertyToID("_AMD_ShapeA");
+    static readonly int ShapeP = Shader.PropertyToID("_AMD_ShapeP");
+    static readonly int Mode = Shader.PropertyToID("_AMD_Mode");
+    static readonly int RadiusDeg = Shader.PropertyToID("_AMD_RadiusDeg");
+    static readonly int EdgeDeg = Shader.PropertyToID("_AMD_EdgeDeg");
+    static readonly int GreyMix = Shader.PropertyToID("_AMD_GreyMix");
+    static readonly int WarpWidthDeg = Shader.PropertyToID("_AMD_WarpWidthDeg");
+    static readonly int WarpAmpDeg = Shader.PropertyToID("_AMD_WarpAmpDeg");
+    static readonly int WarpWaveDeg = Shader.PropertyToID("_AMD_WarpWaveDeg");
+    static readonly int BlurOuterDeg = Shader.PropertyToID("_AMD_BlurOuterDeg");
+    static readonly int BlurPeakDeg = Shader.PropertyToID("_AMD_BlurPeakDeg");
+    static readonly int Border = Shader.PropertyToID("_AMD_Border");
+    static readonly int FlipY = Shader.PropertyToID("_AMD_FlipY");
+    static readonly int ShowGaze = Shader.PropertyToID("_AMD_ShowGaze");
+
+    IGazeSource gaze;
+    InputAction cycle;
+
+    // Last good gaze, stored relative to the head. During a blink the patches keep their
+    // place in your view instead of jumping to a default spot or sticking to the world.
+    Vector3 leftDirInHead = Vector3.forward, rightDirInHead = Vector3.forward;  // per-eye
+    Vector3 fixationInHead = new Vector3(0, 0, 2f);                             // combined fallback
+
+    int sentSeed = int.MinValue;
+    float sentIrregularity = -1f;
+
+    void OnEnable()
+    {
+        gaze = gazeSource as IGazeSource;
+        if (gazeSource != null && gaze == null)
+            Debug.LogError("[AMDMask] Gaze Source doesn't implement IGazeSource.", this);
+
+        fixationInHead = new Vector3(0, 0, defaultFixationDistance);
+
+        // Run just before the camera renders, after the head pose's last update,
+        // so the mask uses the newest head and gaze pose available this frame.
+        RenderPipelineManager.beginCameraRendering += OnBeginCamera;
+
+        if (cycleWithButton)
+        {
+            cycle = new InputAction("CycleMaskCondition", InputActionType.Button);
+            cycle.AddBinding("<XRController>{RightHand}/secondaryButton");
+            cycle.AddBinding("<Keyboard>/m");
+            cycle.performed += _ => CycleCondition();
+            cycle.Enable();
+        }
+    }
+
+    void OnDisable()
+    {
+        RenderPipelineManager.beginCameraRendering -= OnBeginCamera;
+        if (cycle != null) { cycle.Disable(); cycle.Dispose(); cycle = null; }
+        Shader.SetGlobalFloat(Mode, 0f);   // leave the screen unmasked
+    }
+
+    /// <summary>Off → V1 gaze-locked → V1 head-locked → NEI-style → Off.</summary>
+    public void CycleCondition()
+    {
+        if (mode == MaskMode.Off) { mode = MaskMode.V1; lockTo = LockTo.Gaze; }
+        else if (mode == MaskMode.V1 && lockTo == LockTo.Gaze) lockTo = LockTo.Head;
+        else if (mode == MaskMode.V1) { mode = MaskMode.NEIStyle; lockTo = LockTo.Gaze; }
+        else mode = MaskMode.Off;
+
+        Debug.Log($"[AMDMask] Condition: {mode}" + (mode == MaskMode.Off ? "" : $", locked to {lockTo}"), this);
+    }
+
+    void OnBeginCamera(ScriptableRenderContext context, Camera cam)
+    {
+        if (cam != xrCamera)
+            return;   // ignore the Scene view and any other camera
+
+        UpdateShape();
+        UpdateGaze();
+
+        Transform head = xrCamera.transform;
+        Vector3 leftDir = head.TransformDirection(leftDirInHead);
+        Vector3 rightDir = head.TransformDirection(rightDirInHead);
+        Vector3 fixation = head.TransformPoint(fixationInHead);
+
+        if (xrCamera.stereoEnabled)
+        {
+            var L = Camera.StereoscopicEye.Left;
+            var R = Camera.StereoscopicEye.Right;
+            Matrix4x4 viewL = xrCamera.GetStereoViewMatrix(L), projL = xrCamera.GetStereoProjectionMatrix(L);
+            Matrix4x4 viewR = xrCamera.GetStereoViewMatrix(R), projR = xrCamera.GetStereoProjectionMatrix(R);
+
+            if (perEyeActive)
+            {
+                SetEyeFromDirection(viewL, projL, leftDir, GazeTanL, ProjL);    // left eye's own gaze
+                SetEyeFromDirection(viewR, projR, rightDir, GazeTanR, ProjR);   // right eye's own gaze
+            }
+            else
+            {
+                SetEyeFromPoint(viewL, projL, fixation, GazeTanL, ProjL);
+                SetEyeFromPoint(viewR, projR, fixation, GazeTanR, ProjR);
+            }
+        }
+        else   // editor without a headset: one ordinary camera, treated as the left eye
+        {
+            Matrix4x4 view = xrCamera.worldToCameraMatrix, proj = xrCamera.projectionMatrix;
+            if (perEyeActive)
+                SetEyeFromDirection(view, proj, (leftDir + rightDir).normalized, GazeTanL, ProjL);
+            else
+                SetEyeFromPoint(view, proj, fixation, GazeTanL, ProjL);
+        }
+
+        Shader.SetGlobalFloat(Mode, (float)mode);
+        Shader.SetGlobalFloat(RadiusDeg, scotomaDiameter / 2f);
+        Shader.SetGlobalFloat(EdgeDeg, edge);
+        Shader.SetGlobalFloat(GreyMix, greyMix);
+        Shader.SetGlobalFloat(WarpWidthDeg, warpWidth);
+        Shader.SetGlobalFloat(WarpAmpDeg, warpAmplitude);
+        Shader.SetGlobalFloat(WarpWaveDeg, warpWavelength);
+        Shader.SetGlobalFloat(BlurOuterDeg, blurOuterRadius);
+        Shader.SetGlobalFloat(BlurPeakDeg, blurPeak);
+        Shader.SetGlobalFloat(Border, border);
+        Shader.SetGlobalFloat(FlipY, flipY ? 1f : 0f);
+        Shader.SetGlobalFloat(ShowGaze, showGazeCross ? 1f : 0f);
+    }
+
+    /// <summary>
+    /// Reads the gaze source and stores the result relative to the head.
+    /// If the reading is bad (blink, low confidence), nothing changes: the last good gaze is kept.
+    /// </summary>
+    void UpdateGaze()
+    {
+        Transform head = xrCamera.transform;
+
+        if (lockTo == LockTo.Head)
+        {
+            // Fixed to the centre of each eye's view, like a phone app or simulation goggles.
+            leftDirInHead = rightDirInHead = Vector3.forward;
+            perEyeActive = true;
+            return;
+        }
+
+        if (gaze == null || !gaze.TryGetGaze(out var left, out var right, out var perEye))
+            return;   // keep the last good gaze
+
+        if (perEye && !forceCombinedGaze)
+        {
+            // Each eye's own line of sight. A direction alone fixes where the patch sits
+            // in that eye's view, at any depth, so no raycast is needed.
+            leftDirInHead = head.InverseTransformDirection(left.direction);
+            rightDirInHead = head.InverseTransformDirection(right.direction);
+            perEyeActive = true;
+        }
+        else
+        {
+            // One combined ray: find where it lands, then centre each eye's patch on that point.
+            Ray combined = perEye
+                ? new Ray((left.origin + right.origin) * 0.5f, (left.direction + right.direction).normalized)
+                : left;
+            float d = Physics.Raycast(combined, out var hit, maxFixationDistance, fixationLayers, QueryTriggerInteraction.Ignore)
+                ? hit.distance
+                : defaultFixationDistance;
+            fixationInHead = head.InverseTransformPoint(combined.GetPoint(d));
+            perEyeActive = false;
+        }
+    }
+
+    /// <summary>
+    /// The irregular outline: a circle plus 2, 3, 4 and 5 bumps, with strengths and rotations
+    /// drawn from shapeSeed. Recomputed only when the seed or irregularity changes.
+    /// </summary>
+    void UpdateShape()
+    {
+        if (shapeSeed == sentSeed && Mathf.Approximately(irregularity, sentIrregularity))
+            return;
+
+        var rng = new System.Random(shapeSeed);
+        System.Func<float> amp = () => (float)rng.NextDouble() * irregularity;
+        System.Func<float> phase = () => (float)(rng.NextDouble() * 2 * Mathf.PI);
+
+        // Same draw order as the original design: four amplitudes, then four phases.
+        Shader.SetGlobalVector(ShapeA, new Vector4(amp(), amp() * 0.7f, amp() * 0.5f, amp() * 0.35f));
+        Shader.SetGlobalVector(ShapeP, new Vector4(phase(), phase(), phase(), phase()));
+
+        sentSeed = shapeSeed;
+        sentIrregularity = irregularity;
+    }
+
+    /// <summary>
+    /// Per-eye: rotates this eye's gaze direction into the eye's own frame and converts it to
+    /// tangent coordinates. Picture a sheet of glass 1 unit in front of the eye: these are where
+    /// the gaze ray crosses it. Also sends the 4 projection numbers that map that glass onto the
+    /// eye's screen.
+    /// </summary>
+    static void SetEyeFromDirection(Matrix4x4 view, Matrix4x4 proj, Vector3 worldDir, int gazeId, int projId)
+    {
+        SendTan(view.MultiplyVector(worldDir), proj, gazeId, projId);
+    }
+
+    /// <summary>Combined fallback: the same, using the line from this eye to the fixation point.</summary>
+    static void SetEyeFromPoint(Matrix4x4 view, Matrix4x4 proj, Vector3 worldPoint, int gazeId, int projId)
+    {
+        SendTan(view.MultiplyPoint(worldPoint), proj, gazeId, projId);
+    }
+
+    static void SendTan(Vector3 v, Matrix4x4 proj, int gazeId, int projId)
+    {
+        float z = Mathf.Min(v.z, -1e-3f);   // view space looks down -Z; keep it in front of the eye
+        Shader.SetGlobalVector(gazeId, new Vector4(v.x / -z, v.y / -z, 0, 0));
+        Shader.SetGlobalVector(projId, new Vector4(proj.m00, proj.m11, proj.m02, proj.m12));
+    }
+}
