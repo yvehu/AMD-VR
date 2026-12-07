@@ -1,0 +1,134 @@
+// AMD (late dry, geographic atrophy) gaze-locked mask.
+// Full-screen pass on each eye's finished image, run by URP's Full Screen Pass Renderer Feature.
+// All values are global shader properties (_AMD_*) set every frame by AMDMaskController.
+// With no controller in the scene, _AMD_Mode is 0 and the image passes through unchanged.
+Shader "AMD/GazeMask"
+{
+    SubShader
+    {
+        Tags { "RenderPipeline" = "UniversalPipeline" }
+        ZTest Always ZWrite Off Cull Off
+        Pass
+        {
+            Name "AMDGazeMask"
+            HLSLPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
+
+            // Set every frame by AMDMaskController. All sizes in degrees.
+            float4 _AMD_GazeTanL, _AMD_GazeTanR;  // xy = fixation in each eye's tangent space
+            float4 _AMD_ProjL, _AMD_ProjR;        // each eye's projection (m00, m11, m02, m12)
+            float4 _AMD_ShapeA, _AMD_ShapeP;      // irregular outline: harmonic amplitudes / phases
+            float _AMD_Mode;                      // 0 off, 1 v1 mask, 2 NEI-style
+            float _AMD_RadiusDeg, _AMD_EdgeDeg, _AMD_GreyMix;
+            float _AMD_WarpWidthDeg, _AMD_WarpAmpDeg, _AMD_WarpWaveDeg;
+            float _AMD_BlurOuterDeg, _AMD_BlurPeakDeg, _AMD_Border;
+            float _AMD_FlipY, _AMD_ShowGaze;
+
+            #define D2R 0.01745329
+            static const float2 kDisc[12] = {
+                float2(0.4, 0), float2(0, 0.4), float2(-0.4, 0), float2(0, -0.4),
+                float2(0.85, 0), float2(0.6, 0.6), float2(0, 0.85), float2(-0.6, 0.6),
+                float2(-0.85, 0), float2(-0.6, -0.6), float2(0, -0.85), float2(0.6, -0.6) };
+
+            float2 UVToTan(float2 uv, float4 P)
+            {
+                float2 ndc = uv * 2 - 1;
+                if (_AMD_FlipY > 0.5) ndc.y = -ndc.y;
+                return float2((ndc.x + P.z) / P.x, (ndc.y + P.w) / P.y);
+            }
+            float2 TanToUV(float2 t, float4 P)
+            {
+                float2 ndc = float2(t.x * P.x - P.z, t.y * P.y - P.w);
+                if (_AMD_FlipY > 0.5) ndc.y = -ndc.y;
+                return ndc * 0.5 + 0.5;
+            }
+            float3 Tap(float2 t, float4 P)
+            {
+                return SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, TanToUV(t, P)).rgb;
+            }
+            float Radius(float th)   // scotoma radius (deg) in direction th: irregular, fixed per session
+            {
+                return _AMD_RadiusDeg * (1 + _AMD_ShapeA.x * sin(2 * th + _AMD_ShapeP.x) + _AMD_ShapeA.y * sin(3 * th + _AMD_ShapeP.y)
+                                           + _AMD_ShapeA.z * sin(4 * th + _AMD_ShapeP.z) + _AMD_ShapeA.w * sin(5 * th + _AMD_ShapeP.w));
+            }
+            float3 Blur(float2 t, float radDeg, float4 P)   // 13-tap disc blur
+            {
+                if (radDeg < 0.02) return Tap(t, P);
+                float r = radDeg * D2R; float3 s = Tap(t, P);
+                [unroll] for (int i = 0; i < 12; i++) s += Tap(t + kDisc[i] * r, P);
+                return s / 13;
+            }
+            float3 SurroundFill(float2 g, float th, float4 P)   // colour from OUTSIDE the patch only
+            {
+                float3 sum = 0; float wsum = 0; float o = 0.75 * D2R;
+                [unroll] for (int i = 0; i < 12; i++)
+                {
+                    float a = i * (6.2831853 / 12);
+                    float2 p = g + float2(cos(a), sin(a)) * (Radius(a) + _AMD_EdgeDeg + 1.5) * D2R;
+                    float3 c = (Tap(p + float2(o, 0), P) + Tap(p - float2(o, 0), P)
+                              + Tap(p + float2(0, o), P) + Tap(p - float2(0, o), P)) * 0.25;
+                    float da = atan2(sin(th - a), cos(th - a));
+                    float w = exp(-2 * da * da);       // nearby directions count most
+                    sum += c * w; wsum += w;
+                }
+                return sum / wsum;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                float2 uv = input.texcoord;
+                float3 src = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv).rgb;
+                if (_AMD_Mode < 0.5) return half4(src, 1);
+
+                bool leftEye = unity_StereoEyeIndex == 0;
+                float4 P = leftEye ? _AMD_ProjL : _AMD_ProjR;
+                float2 g = leftEye ? _AMD_GazeTanL.xy : _AMD_GazeTanR.xy;
+                float2 t = UVToTan(uv, P);
+                float ecc = degrees(acos(saturate(dot(normalize(float3(t, 1)), normalize(float3(g, 1))))));
+                float2 d = t - g;
+                float th = atan2(d.y, d.x);
+
+                if (_AMD_ShowGaze > 0.5 && ecc < 0.25) return half4(1, 0, 0, 1);
+
+                if (_AMD_Mode > 1.5)   // NEI-style: whole-frame blur + opaque grey disc
+                {
+                    float3 c = Blur(t, _AMD_BlurPeakDeg, P);
+                    float a = 1 - smoothstep(_AMD_RadiusDeg - _AMD_EdgeDeg * 0.5, _AMD_RadiusDeg + _AMD_EdgeDeg * 0.5, ecc);
+                    return half4(lerp(c, float3(0.45, 0.45, 0.45), a), 1);
+                }
+
+                float r = Radius(th);
+                if (ecc > max(_AMD_BlurOuterDeg, r + _AMD_WarpWidthDeg)) return half4(src, 1);   // periphery untouched
+
+                // 1. distortion ring: static sine warp, strongest at the edge, none inside the patch
+                float wW = (ecc >= r - _AMD_EdgeDeg) ? saturate(1 - (ecc - r) / _AMD_WarpWidthDeg) : 0;
+                float2 dDeg = d / D2R;
+                float kW = 6.2831853 / _AMD_WarpWaveDeg;
+                float2 warp = _AMD_WarpAmpDeg * D2R * wW * float2(sin(kW * dDeg.y), sin(kW * dDeg.x));
+
+                // 2. blur ring: strongest at the edge, gone by _AMD_BlurOuterDeg
+                float wB = saturate(1 - (ecc - r) / max(_AMD_BlurOuterDeg - r, 0.01));
+                float3 col = Blur(t + warp, wB * _AMD_BlurPeakDeg, P);
+
+                // 3. scotoma: surround colour + grey tint, soft edge
+                float a = 1 - smoothstep(r - _AMD_EdgeDeg * 0.5, r + _AMD_EdgeDeg * 0.5, ecc);
+                if (a > 0)
+                {
+                    float3 fill = lerp(SurroundFill(g, th, P), float3(0.5, 0.5, 0.5), _AMD_GreyMix);
+                    col = lerp(col, fill, a);
+                }
+
+                // Optional aid: faint outline of the scotoma border (0 = off)
+                float ring = 1 - smoothstep(0.1, 0.35, abs(ecc - (r + _AMD_EdgeDeg * 0.5)));
+                col = lerp(col, float3(1, 1, 0.6), ring * _AMD_Border);
+
+                return half4(col, 1);
+            }
+            ENDHLSL
+        }
+    }
+}
