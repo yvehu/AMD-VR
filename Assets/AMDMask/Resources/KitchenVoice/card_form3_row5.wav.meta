@@ -1,0 +1,13 @@
+fileFormatVersion: 2
+guid: 383ef4546ace490a9d18358f2cb7bbeb
+AudioImporter:
+  externalObjects: {}
+  serializedVersion: 8
+  defaultSettings:
+    loadType: 0
+    sampleRateSetting: 0
+    compressionFormat: 0
+    quality: 1
+  forceToMono: 1
+  preloadAudioData: 1
+  loadInBackground: 0
