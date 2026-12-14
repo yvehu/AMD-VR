@@ -4,6 +4,14 @@
 // With no controller in the scene, _AMD_Mode is 0 and the image passes through unchanged.
 Shader "AMD/GazeMask"
 {
+    Properties
+    {
+        [HideInInspector] _AMD_PreviewGazeOnly ("Preview gaze only", Float) = 0
+        [HideInInspector] _AMD_PreviewGazeTan ("Preview gaze tangent", Vector) = (0, 0, 0, 0)
+        [HideInInspector] _AMD_PreviewProjection ("Preview projection", Vector) = (1, 1, 0, 0)
+        [HideInInspector] _AMD_PreviewMaskOverlay ("Preview mask overlay", Float) = 0
+        [HideInInspector] _AMD_PreviewEye ("Preview eye", Float) = 0
+    }
     SubShader
     {
         Tags { "RenderPipeline" = "UniversalPipeline" }
@@ -26,6 +34,12 @@ Shader "AMD/GazeMask"
             float _AMD_WarpWidthDeg, _AMD_WarpAmpDeg, _AMD_WarpWaveDeg;
             float _AMD_BlurOuterDeg, _AMD_BlurPeakDeg, _AMD_Border;
             float _AMD_FlipY, _AMD_ShowGaze;
+            float _AMD_EyeComparison; // 0 off, 1 left dot, 2 right dot
+            float _AMD_StereoEnabled;
+            float3 _AMD_EyePositionL, _AMD_EyePositionR;
+            float _AMD_PreviewGazeOnly, _AMD_PreviewMaskOverlay;
+            float4 _AMD_PreviewGazeTan, _AMD_PreviewProjection;
+            float _AMD_PreviewEye; // 0 live render, 1 left preview, 2 right preview
 
             #define D2R 0.01745329
             static const float2 kDisc[12] = {
@@ -85,14 +99,47 @@ Shader "AMD/GazeMask"
                 if (_AMD_Mode < 0.5) return half4(src, 1);
 
                 bool leftEye = unity_StereoEyeIndex == 0;
-                float4 P = leftEye ? _AMD_ProjL : _AMD_ProjR;
-                float2 g = leftEye ? _AMD_GazeTanL.xy : _AMD_GazeTanR.xy;
+                bool comparing = _AMD_EyeComparison > 0.5;
+                bool preview = _AMD_PreviewEye > 0.5;
+                #if !defined(USING_STEREO_MATRICES)
+                if (_AMD_StereoEnabled > 0.5 && !preview)
+                {
+                    // URP supplies the active eye's camera position in XR multipass.
+                    float3 eyeSeparation = _AMD_EyePositionR - _AMD_EyePositionL;
+                    float3 eyeMidpoint = (_AMD_EyePositionL + _AMD_EyePositionR) * 0.5;
+                    leftEye = dot(_WorldSpaceCameraPos - eyeMidpoint, eyeSeparation) <= 0;
+                }
+                #endif
+                float4 P = preview ? _AMD_PreviewProjection : (leftEye ? _AMD_ProjL : _AMD_ProjR);
+                float2 g = preview ? _AMD_PreviewGazeTan.xy : (leftEye ? _AMD_GazeTanL.xy : _AMD_GazeTanR.xy);
                 float2 t = UVToTan(uv, P);
                 float ecc = degrees(acos(saturate(dot(normalize(float3(t, 1)), normalize(float3(g, 1))))));
                 float2 d = t - g;
                 float th = atan2(d.y, d.x);
 
-                if (_AMD_ShowGaze > 0.5 && ecc < 0.25) return half4(1, 0, 0, 1);
+                if (comparing && !preview)
+                {
+                    bool dotEye = leftEye == (_AMD_EyeComparison < 1.5);
+                    if (dotEye)
+                        return ecc < 0.25 ? half4(1, 0, 0, 1) : half4(src, 1);
+                }
+                else if (!preview && _AMD_ShowGaze > 0.5 && ecc < 0.25)
+                {
+                    return half4(1, 0, 0, 1);
+                }
+
+                if (preview && _AMD_PreviewGazeOnly > 0.5)
+                    return ecc < 0.25 ? half4(1, 0, 0, 1) : half4(src, 1);
+
+                if (preview && _AMD_PreviewMaskOverlay > 0.5)
+                {
+                    float radius = _AMD_Mode > 1.5 ? _AMD_RadiusDeg : Radius(th);
+                    float opacity = 1 - smoothstep(radius - _AMD_EdgeDeg * 0.5,
+                        radius + _AMD_EdgeDeg * 0.5, ecc);
+                    float3 overlay = lerp(src, float3(0.42, 0.42, 0.42), opacity * 0.65);
+                    float outline = 1 - smoothstep(0.08, 0.20, abs(ecc - radius));
+                    return half4(lerp(overlay, float3(0.9, 0.9, 0.9), outline), 1);
+                }
 
                 if (_AMD_Mode > 1.5)   // NEI-style: whole-frame blur + opaque grey disc
                 {
