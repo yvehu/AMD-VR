@@ -1,100 +1,88 @@
+using UnityEngine.UI;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using System;
-using System.Linq;
+using System.Collections;
 using System.Collections.Generic;
+using UnityEngine.XR.Interaction.Toolkit.Locomotion.Jump;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
-using Unity.XR.CoreUtils;
-using UnityEngine.XR.Interaction.Toolkit.Locomotion.Movement;
-using UnityEngine.XR.Interaction.Toolkit.Locomotion.Turning;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
 [RequireComponent(typeof(AMDMaskController))]
 public sealed class AMDKitchenStudy : MonoBehaviour
 {
-    [Flags]
-    enum Aid { Markers = 1, Magnifier = 2, Voice = 4 }
-    enum Trial { None, Find, Dose, Card }
-    enum Condition { Normal, AMDNoAid, AMDWithAid }
-
+    enum Trial { None, Find, Bottle }
+    enum Condition { Normal, NoAid, Fixed, Adaptive, Sound }
+    static readonly string[] Conditions = { "Normal vision", "AMD without help", "AMD with fixed help", "AMD with adaptive help", "AMD with sound" };
     static readonly int[] FindSlots = { 4, 9, 7, 11 };
-    static readonly string[] FindClips = { "find_vitamins", "find_green_tea", "find_calcium", "find_pasta" };
-    static readonly string[] Severity = { "Mild", "Moderate", "Severe" };
-    static readonly Vector3[] Presets = { new(5,8,.10f), new(10,10,.15f), new(15,14,.20f) };
-
     [SerializeField] InputActionAsset controls;
     [SerializeField] int sessionSeed = 6173;
     [SerializeField] TMP_FontAsset font;
-    [SerializeField] Material plaster, oak, sage, paper, glass, dark, accent, guideArtwork;
-
+    [SerializeField] Material plaster, oak, sage, paper, glass, dark, accent;
+    [SerializeField] AudioClip[] findPrompts;
     AMDMaskController mask;
     AMDKitchenLayout kitchen;
     AMDKitchenLog log;
     AMDKitchenGazeCheck gazeCheck;
     AudioSource voice;
-    AudioClip success, errorTone, currentPrompt;
-    AudioClip[] findPrompts;
-    AudioClip dosePrompt, cardPrompt;
-    AudioClip[] doseNarrations;
-    AudioClip[,] cardNarrations;
-    AudioClip activeAidNarration;
-    TMP_Text selectedLabel, dwellLabel, offeredLabel;
-    Vector3 magnifierAnchor, offerAnchor;
-    Quaternion fixedPanelRotation, offerRotation;
-    readonly AMDKitchenPanelPlacement magnifierPlacement = new();
-    readonly AMDKitchenPanelPlacement offerPlacement = new();
-    bool validGazeThisFrame;
-    double panelTrackedSeconds, panelOccludedSeconds, panelOutOfFrameSeconds;
-    int panelMoves;
-    string panelGazeSource;
-    float searchTime, readDwell, offerExpiresAt;
-    bool automaticOffer, stickInUse;
-    bool adaptivePlacement = true, automaticHints = true;
-    Aid readingAids = Aid.Magnifier | Aid.Voice;
+    AudioClip success, errorTone;
+    InputAction activate, secondaryTick, submit, zoomStick;
+    int zoom = 2, peakZoom;
+    bool zoomStickHeld;
+    NearFarInteractor[] pointers;
+    XRRayInteractor[] fallbackPointers;
+    Transform hud, card, helpPill, glyph, hudBounds;
+    TMP_Text title, body, helpLabel;
+    LineRenderer toastMark, crossStroke;
+    string taskTitle, compactTask;
+    [SerializeField] string participant = "P01";
+    string lastResult = "No rounds yet";
+    string toastText;
+    int pointedDose, submittedDose;
+    MaterialPropertyBlock answerTint;
+    static readonly string[] AnswerHints = {
+        "", "1 tablet", "2 tablets", "3 tablets", "4 tablets"
+    };
+    Color toastColor;
+    double toastUntil;
+
+    AMDKitchenItem target, lastSpoken;
+    Trial trial, pendingTask = Trial.Find;
+    Condition condition, pendingCondition = Condition.Fixed;
+    static readonly int[] Diameters = { 5, 10, 15 };
+    int diameterIndex = 1;
+    [SerializeField, Min(1)] int pantrySeconds = 90;
+    Trial previousTask;
+    int previousPromptIndex;
+    JumpProvider jump;
+    bool restoreJump;
+    readonly Dictionary<string,(double? Fixed,double? Adaptive)> pairedTimes = new();
+    int dose, trialId, findIndex, errors, activations, panelMoves;
+    double started, nextSample, tracked, occluded, outside;
+    System.Random doses;
+    readonly int[] itemsByShelfSlot = new int[12];
+    int previousTargetSlot = -1, layoutSeed;
+    bool aidShown, validGaze;
+    bool desktopTrial;
+    bool? trayReady;
+    readonly AMDKitchenPanelPlacement placement = new();
+    readonly float[] cornerOverlap = new float[4], cornerCooldown = new float[4], cornerOffset = new float[4];
     LineRenderer[] corners;
     Material cornerMaterial;
-    AMDKitchenItem target;
-    Trial trial;
-    Condition selectedCondition;
-    InputAction activate, openMenu, zoomStick;
-    ContinuousMoveProvider moveProvider;
-    SnapTurnProvider turnProvider;
-    bool restoreMove, restoreTurn, menuStickHeld;
-    Transform menu;
-    TMP_Text menuRows;
-    int menuRow, answer;
-    double menuOpened;
-    Trial lastTrial;
-    const int MenuPageSize = 8;
-    static readonly string[] Conditions = { "Normal vision", "AMD without aids", "AMD with aids" };
-    enum MenuRow { Vision, Find, Dose, Card, Aid, Placement, Hints, Size, Replay, Repeat, Answer, Submit, Reset, Fixation }
-    Aid EnabledAids => selectedCondition == Condition.AMDWithAid && trial != Trial.None ? AvailableAids : 0;
-    bool aidShown;
-    readonly int[] itemsByShelfSlot = new int[12];
-    int layoutSeed, previousTargetSlot = -1;
-    int doseFormIndex, cardFormIndex, currentForm;
-    int findIndex, severity = 1, zoom = 2, errors, activations, autoHints, trialId;
-    double started, nextSample;
-    string condition, enabledAtStart;
-    string PlacementName => adaptivePlacement ? "mask_aware" : "fixed";
-    readonly Dictionary<string, (double? NoAid, double? WithAid)> correctTimes = new();
+    Pose magnifierAnchor;
+    Coroutine introduction;
+    AudioClip roundPrompt;
+    string objective;
     internal string LastComparison { get; private set; }
     internal Vector2 LastComparisonTimes { get; private set; }
-
-    internal string RecordingCondition => gazeCheck?.Active == true ? "Headset fixation check" : $"{ConditionName} · "
-        + (trial == Trial.None ? "Ready" : $"{(trial == Trial.Find ? target.name : trial.ToString())} · {Elapsed:F1} s") + $" · {AidList(trial == Trial.None ? readingAids : EnabledAids)} · {PlacementName} · auto {(automaticHints ? "on" : "off")}";
-
-    string ConditionName => selectedCondition switch
-    {
-        Condition.AMDNoAid => $"AMD / no aid / {Severity[severity]}",
-        Condition.AMDWithAid => $"AMD / with aid / {Severity[severity]}",
-        _ => "Normal vision",
-    };
-
+    internal string RecordingCondition => trial == Trial.None ? $"Next: {pendingTask} · {Conditions[(int)pendingCondition]}" : $"{Conditions[(int)condition]} · {objective}";
     double Elapsed => Time.realtimeSinceStartupAsDouble - started;
-
     internal AMDKitchenLayout BuildLayout(Transform room, bool editorPreview = false)
-        => new(room, font, plaster, oak, sage, paper, glass, dark, accent, guideArtwork, editorPreview);
+        => new(room, font, plaster, oak, sage, paper, glass, dark, accent, editorPreview);
+
 
     void Awake()
     {
@@ -107,69 +95,68 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         SceneManager.MoveGameObjectToScene(room, gameObject.scene);
         kitchen = BuildLayout(room.transform);
         mask.SetInstructionGuide(kitchen.Guide);
+        BuildHud();
+        foreach (var item in kitchen.Pantry) item.Released += OnPantryRelease;
+        doses = new System.Random();
         findIndex = (int)((uint)sessionSeed % FindSlots.Length);
-        doseFormIndex = cardFormIndex = (int)((uint)sessionSeed % AMDKitchenLayout.CardForms.Length);
-        SetSeverity();
-        foreach (AMDKitchenItem item in kitchen.Pantry)
-            item.Released += OnPantryRelease;
-
         voice = gameObject.AddComponent<AudioSource>();
         voice.playOnAwake = false;
-        findPrompts = FindClips.Select(LoadClip).ToArray();
-        dosePrompt = LoadClip("dose");
-        cardPrompt = LoadClip("card");
-        doseNarrations = new[] { LoadClip("dose_label"), LoadClip("dose_label_2"), LoadClip("dose_label_3") };
-        cardNarrations = new AudioClip[AMDKitchenLayout.CardForms.Length, AMDKitchenLayout.CapHeights.Length];
-        for (int form = 0; form < cardNarrations.GetLength(0); form++)
-        for (int row = 0; row < cardNarrations.GetLength(1); row++)
-        {
-            string name = row == 0 ? (form == 0 ? "card_label" : $"card_label_{form+1}")
-                : $"card_form{form+1}_row{row+1}";
-            cardNarrations[form,row] = LoadClip(name);
-        }
-        success = MakeTone("Trial success", 760f, .17f);
-        errorTone = MakeTone("Wrong pantry item", 180f, .18f);
-
-        var asset = controls != null ? controls : Resources.Load<InputActionAsset>("AMDReadingDemoControls");
-        var map = asset?.FindActionMap("Reading Demo");
-        activate = map?.FindAction("Toggle Magnifier");
-        openMenu = map?.FindAction("Toggle Vision Mode");
-        if (mask.xrCamera != null)
-        {
-            var origin = mask.xrCamera.GetComponentInParent<XROrigin>();
-            moveProvider = origin?.GetComponentInChildren<ContinuousMoveProvider>();
-            turnProvider = origin?.GetComponentInChildren<SnapTurnProvider>();
-            menu = kitchen.CreateDemoMenu(mask.xrCamera.transform, out menuRows);
-        }
-        zoomStick = new InputAction("Kitchen zoom", InputActionType.Value, expectedControlType: "Vector2");
-        zoomStick.AddBinding("<ReverbG2Controller>{RightHand}/thumbstick");
-        zoomStick.AddBinding("<OculusTouchController>{RightHand}/thumbstick");
+        success = MakeTone("Correct",760f,.17f);
+        errorTone = MakeTone("Incorrect",180f,.18f);
+        var map = controls?.FindActionMap("Reading Demo");
+        activate = map?.FindAction("Toggle Magnifier")?.Clone() ?? new InputAction("Help",InputActionType.Button);
+        activate.AddBinding("<XRController>{LeftHand}/{PrimaryButton}");
+        activate.AddBinding("<XRController>{RightHand}/{PrimaryButton}");
+        secondaryTick = map?.FindAction("Toggle Vision Mode")?.Clone() ?? new InputAction("Secondary tick",InputActionType.Button);
+        secondaryTick.AddBinding("<XRController>{LeftHand}/{SecondaryButton}");
+        secondaryTick.AddBinding("<XRController>{RightHand}/{SecondaryButton}");
+        submit = new InputAction("Submit dose",InputActionType.Button);
+        submit.AddBinding("<XRController>{RightHand}/{TriggerButton}");
+        submit.AddBinding("<ReverbG2Controller>{RightHand}/triggerPressed");
+        submit.AddBinding("<OculusTouchController>{RightHand}/triggerPressed");
+        pointers = FindObjectsByType<NearFarInteractor>(FindObjectsInactive.Include,FindObjectsSortMode.None);
+        fallbackPointers = FindObjectsByType<XRRayInteractor>(FindObjectsInactive.Include,FindObjectsSortMode.None);
+        jump = mask.xrCamera.GetComponentInParent<Unity.XR.CoreUtils.XROrigin>()?.GetComponentInChildren<JumpProvider>();
+        zoomStick = new InputAction("Bottle magnification",InputActionType.Value,expectedControlType:"Vector2");
+        zoomStick.AddBinding("<XRController>{RightHand}/thumbstick");
         log = new AMDKitchenLog();
         gazeCheck = new AMDKitchenGazeCheck(mask);
+        BuildDesktop();
+        DrawHud();
     }
 
     void OnEnable()
     {
-        activate?.Enable();
-        openMenu?.Enable();
+        desktop.gameObject.SetActive(true);
+        StartCoroutine(CaptureDesktop());
         zoomStick?.Enable();
+        secondaryTick?.Enable();
+        activate?.Enable();
+        submit?.Enable();
+        restoreJump = jump != null && jump.enabled;
+        if (restoreJump) jump.enabled = false;
     }
-
     void OnDisable()
     {
-        activate?.Disable();
-        openMenu?.Disable();
-        if (menu != null && menu.gameObject.activeSelf) SetMenu(false);
+        if (trial != Trial.None) Finish("interrupted");
+        if (restoreJump && jump != null) jump.enabled = true;
         zoomStick?.Disable();
+        secondaryTick?.Disable();
+        activate?.Disable();
+        submit?.Disable();
         gazeCheck?.Dispose();
-        if (trial != Trial.None)
-            Finish("interrupted");
+        if (hud) hud.gameObject.SetActive(true);
+        StopAllCoroutines();
+        desktop.gameObject.SetActive(false);
     }
-
     void OnDestroy()
     {
-        log?.Dispose();
         zoomStick?.Dispose();
+        secondaryTick?.Dispose();
+        activate?.Dispose();
+        submit?.Dispose();
+        ReleaseDesktop();
+        log?.Dispose();
         Destroy(success);
         Destroy(errorTone);
         Destroy(cornerMaterial);
@@ -177,326 +164,433 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
     void Update()
     {
-        validGazeThisFrame = false;
-        if (openMenu?.WasPressedThisFrame() == true)
-        {
-            if (gazeCheck.Active)
-                gazeCheck.Dispose();
-            else if (menu != null)
-                SetMenu(!menu.gameObject.activeSelf);
-            return;
-        }
-
+        UpdateDesktop();
+        if (secondaryTick.WasPressedThisFrame()) voice.PlayOneShot(success,.07f);
         if (gazeCheck.Active)
         {
             gazeCheck.Tick();
+            if (!gazeCheck.Active) EndCheck("Eye check complete");
             return;
         }
-
-        if (menu != null && menu.gameObject.activeSelf)
+        if (trial == Trial.Find && Elapsed >= pantrySeconds)
         {
-            ReadMenuInput();
+            Finish("timed_out");
             return;
         }
+        bool help = activate.WasPressedThisFrame(), confirm = submit.WasPressedThisFrame();
+        Ray aim = default;
+        Transform hand = RightAimOrigin();
+        if (hand != null) aim = new Ray(hand.position,hand.forward);
 
-        if (activate?.WasPressedThisFrame() == true)
-            UseAid();
-
-        if (trial == Trial.None || !TryGaze(out Ray ray))
+        if (trial == Trial.None)
         {
-            readDwell = 0f;
-            dwellLabel = null;
+            if (help) voice.PlayOneShot(success,.09f);
             return;
         }
-
-        validGazeThisFrame = true;
-        if (automaticHints && EnabledAids != 0)
-            UpdateAutomaticAid(ray);
-        if (Time.unscaledTimeAsDouble >= nextSample)
+        if (trial == Trial.Bottle && condition == Condition.Sound && !voice.isPlaying) aidShown = false;
+        if (help) UseHelp();
+        if (aidShown && trial == Trial.Bottle && condition is Condition.Fixed or Condition.Adaptive) UpdateZoom();
+        Collider hit = trial == Trial.Find && aim.direction.sqrMagnitude > .5f && Physics.Raycast(aim,out var pointed,5f,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+            ? pointed.collider : null;
+        if (trial == Trial.Find && condition == Condition.Sound && aidShown)
         {
-            nextSample = Time.unscaledTimeAsDouble + 1d / 30d;
-            string hit = Physics.Raycast(ray, out var point, 8f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
-                ? point.collider.gameObject.name : "";
-            log.Gaze(trialId, Time.realtimeSinceStartupAsDouble, ray, hit);
+            var item = hit == null ? null : hit.GetComponentInParent<AMDKitchenItem>();
+            if (item != null && item != lastSpoken)
+                PlayClip(Clip("name_" + item.name.Replace(' ','_')));
+            lastSpoken = item;
+        }
+        if (trial == Trial.Bottle)
+        {
+            // Use the same ray hit for hover and submission. A miss clears the choice.
+            PointAtDose(DoseUnderRay(aim));
+            if (confirm && pointedDose > 0) { SubmitDose(pointedDose); return; }
+            if (confirm) Toast("Point at a number first",Color.white);
+            if (pointedDose > 0) toastUntil = 0;
+        }
+        validGaze = TryGaze(out Ray gaze);
+        if (validGaze && !desktopTrial && Time.unscaledTimeAsDouble >= nextSample)
+        {
+            nextSample = Time.unscaledTimeAsDouble + 1d/30d;
+            log.Gaze(trialId,Time.realtimeSinceStartupAsDouble,gaze,
+                Physics.Raycast(gaze,out var g,8f) ? g.collider.name : "");
         }
     }
 
-    void LateUpdate()
+    static AudioClip Clip(string key) => Resources.Load<AudioClip>("KitchenVoice/" + key);
+    void PlayClip(AudioClip clip)
     {
-        if ((menu != null && menu.gameObject.activeSelf) || EnabledAids == 0 || !AMDKitchenAidView.TryCreate(mask, out var view))
-            return;
-
-        if (aidShown && trial == Trial.Find)
-            UpdateCorners(view);
-        else if (aidShown && selectedLabel != null && (EnabledAids & Aid.Magnifier) != 0)
+        if (introduction != null) { StopCoroutine(introduction); introduction = null; }
+        voice.Stop();
+        if (clip != null) { voice.clip = clip; voice.Play(); }
+        else Debug.LogWarning("[AMDKitchen] Missing speech clip.");
+    }
+    IEnumerator Announce(AudioClip first)
+    {
+        if (first != null)
         {
-            UpdateZoom();
-            if (!validGazeThisFrame)
-            {
-                magnifierPlacement.BreakObservation();
-                return;
-            }
-            float delta = Time.unscaledDeltaTime;
-            var anchor = new Pose(magnifierAnchor, fixedPanelRotation);
-            if (magnifierPlacement.Tick(kitchen.Magnifier, anchor, AMDKitchenLayout.MagnifierSize, view, adaptivePlacement, delta))
-                panelMoves++;
-
-            string source = UnityEngine.XR.XRSettings.isDeviceActive ? "headset" : "desktop";
-            if (panelTrackedSeconds == 0d) panelGazeSource = source;
-            else if (panelGazeSource != source) panelGazeSource = "mixed";
-            panelTrackedSeconds += delta;
-            if (!magnifierPlacement.InFrame)
-                panelOutOfFrameSeconds += delta;
-            else if (magnifierPlacement.Occluded)
-                panelOccludedSeconds += delta;
+            voice.clip = first;
+            voice.Play();
+            yield return new WaitWhile(() => voice.isPlaying);
         }
-        else if (offeredLabel != null && Time.unscaledTime < offerExpiresAt)
+        voice.clip = Clip("help_" + HelpKey);
+        if (voice.clip != null) voice.Play();
+        introduction = null;
+    }
+    string HelpKey => condition switch
+    {
+        Condition.Normal or Condition.NoAid => "off",
+        Condition.Sound => trial == Trial.Find ? "names" : "label",
+        _ => trial == Trial.Find ? "corners" : "magnifier",
+    };
+    void BuildHud()
+    {
+        hud = new GameObject("Participant prompts").transform;
+        hud.SetParent(transform,false);
+        card = AMDKitchenLayout.Plate(hud,"Task card",Vector3.zero,new Vector2(.55f,.115f));
+        title = kitchen.Text("Task","",new Vector3(0,0,-.003f),.51f,.055f,.027f,Quaternion.identity,Color.white,card);
+        title.fontWeight = FontWeight.SemiBold;
+        toastMark = FeedbackStroke();
+        crossStroke = FeedbackStroke();
+        body = kitchen.Text("Instruction","",new Vector3(0,-.027f,-.003f),.515f,.052f,.018f,Quaternion.identity,Color.white,card);
+        helpPill = AMDKitchenLayout.Plate(hud,"Help",new Vector3(0,-.080f,0),new Vector2(.41f,.048f));
+        glyph = kitchen.ButtonGlyph(helpPill,"A",new Vector3(-.176f,0,-.002f),.034f);
+        helpLabel = kitchen.Text("Help action","",new Vector3(.017f,0,-.004f),.35f,.045f,.018f,Quaternion.identity,Color.white,helpPill);
+        hudBounds = new GameObject("Prompt mask exemption").transform;
+        hudBounds.SetParent(hud,false);
+        mask.SetTaskStatusBoard(hudBounds);
+        foreach (TMP_Text line in new[] { title,body,helpLabel })
         {
-            if (validGazeThisFrame)
-                offerPlacement.Tick(kitchen.ReadingOffer, new Pose(offerAnchor, offerRotation),
-                    AMDKitchenLayout.OfferSize, view, adaptivePlacement, Time.unscaledDeltaTime);
-            else
-                offerPlacement.BreakObservation();
+            line.enableAutoSizing = true;
+            line.fontSizeMax = line.fontSize;
+            line.fontSizeMin = line.fontSize*.4f;
+            line.overflowMode = TextOverflowModes.Truncate;
         }
-        else
-            kitchen.ReadingOffer.gameObject.SetActive(false);
+        FollowHud(true);
     }
 
-#if UNITY_EDITOR
-    internal bool TryGetMagnifierDiagnostic(out Transform panel, out bool occluded)
+    LineRenderer FeedbackStroke()
     {
-        panel = kitchen?.Magnifier;
-        occluded = magnifierPlacement.Occluded;
-        return panel != null && panel.gameObject.activeInHierarchy && validGazeThisFrame;
+        var stroke = new GameObject("Feedback symbol").AddComponent<LineRenderer>();
+        stroke.transform.SetParent(card,false);
+        stroke.transform.localPosition = new Vector3(-.115f,0,-.005f);
+        stroke.useWorldSpace = false;
+        stroke.sharedMaterial = card.GetComponent<SpriteRenderer>().sharedMaterial;
+        stroke.widthMultiplier = .0035f;
+        stroke.numCapVertices = 3;
+        stroke.sortingOrder = 1;
+        stroke.enabled = false;
+        return stroke;
     }
-#endif
 
-    void SetMenu(bool visible)
+    void FollowHud(bool snap)
     {
-        if (visible)
+        var head = mask.xrCamera.transform;
+        float smoothing = snap ? 1f : 1f - Mathf.Pow(.9f,Time.unscaledDeltaTime*60);
+        hud.rotation = Quaternion.Slerp(hud.rotation,head.rotation,smoothing);
+        hud.position = head.position + hud.rotation * (Quaternion.Euler(22,0,0) * Vector3.forward * 1.2f);
+    }
+
+    void DrawHud()
+    {
+        bool toast = Time.unscaledTimeAsDouble < toastUntil;
+        bool running = trial != Trial.None;
+        bool intro = running && Elapsed < 3;
+        bool preview = trial == Trial.Bottle && pointedDose > 0;
+        bool receipt = toast && submittedDose > 0;
+        bool details = receipt || preview || (!toast && (!running || intro));
+        bool helpVisible = running && !details && !toast;
+        toastMark.enabled = toast && (toastText == "Correct" || toastText == "Not quite");
+        crossStroke.enabled = toastMark.enabled && toastText == "Not quite";
+        title.text = toast ? toastText : !running ? "Welcome to the kitchen"
+            : preview ? AnswerHints[pointedDose] : intro ? taskTitle : trayReady == true ? "Release the grip over the tray"
+            : compactTask;
+        title.rectTransform.sizeDelta = new Vector2(details ? .50f : .42f,.047f);
+        title.color = toast ? toastColor : preview ? Gold : Color.white;
+        if (toastMark.enabled)
+            toastMark.transform.localPosition = crossStroke.transform.localPosition =
+                new Vector3(-.145f,receipt ? .022f : 0,-.005f);
+        body.gameObject.SetActive(details);
+        if (details) body.text = receipt ? "You chose " + AnswerHints[submittedDose] + "."
+            : preview ? "Pull the right trigger to submit."
+            : !running ? "The round will start soon."
+            : trial == Trial.Find ? "Put it on the tray." : "Lift the bottle and choose a number.";
+        title.transform.localPosition = new Vector3(0,details ? .022f : 0,-.003f);
+        float height = details ? .115f : .055f;
+        var plate = card.GetComponent<SpriteRenderer>();
+        var targetSize = new Vector2(details ? .55f : .46f,height);
+        if (details) plate.size = targetSize;
+        else if ((plate.size-targetSize).sqrMagnitude > .00000001f)
+            plate.size = Vector2.Lerp(plate.size,targetSize,1f-Mathf.Exp(-15f*Time.unscaledDeltaTime));
+        helpPill.localPosition = Vector3.down*(plate.size.y*.5f+.029f);
+        helpPill.gameObject.SetActive(helpVisible);
+        if (helpVisible)
         {
-            menuOpened = Time.realtimeSinceStartupAsDouble;
-            menuStickHeld = true;
-            readDwell = 0f;
-            dwellLabel = null;
-            restoreMove = moveProvider != null && moveProvider.enabled;
-            restoreTurn = turnProvider != null && turnProvider.enabled;
-            if (restoreMove) moveProvider.enabled = false;
-            if (restoreTurn) turnProvider.enabled = false;
-            HideAids();
-            voice.Stop();
-            mask.mode = MaskMode.Off;
-            RefreshMenu();
+            bool available = condition != Condition.Normal && condition != Condition.NoAid;
+            glyph.gameObject.SetActive(available);
+            helpLabel.color = available ? Color.white : new Color32(195,195,195,255);
+            helpLabel.text = !available ? "No help this round" : aidShown ? "Hide"
+                : condition == Condition.Sound ? trial == Trial.Find ? "Hear the item you point at" : "Hear the label"
+                : trial == Trial.Find ? "Mark the item" : "Magnify the label";
         }
-        else
+        float extra = helpVisible ? .055f : 0;
+        hudBounds.localPosition = Vector3.down*(extra*.5f);
+        hudBounds.localScale = new Vector3(plate.size.x,plate.size.y+extra,.01f);
+    }
+
+    void Toast(string text,Color color)
+    {
+        if (text == "Correct" || text == "Not quite")
         {
-            if (trial != Trial.None)
-                started += Time.realtimeSinceStartupAsDouble - menuOpened;
-            if (restoreMove && moveProvider != null) moveProvider.enabled = true;
-            if (restoreTurn && turnProvider != null) turnProvider.enabled = true;
-            mask.mode = selectedCondition == Condition.Normal ? MaskMode.Off : MaskMode.V1;
+            toastMark.startColor = toastMark.endColor = crossStroke.startColor = crossStroke.endColor = color;
+            bool check = text == "Correct";
+            toastMark.positionCount = check ? 3 : 2;
+            toastMark.SetPosition(0,new Vector3(-.010f,check ? 0 : .009f,0));
+            toastMark.SetPosition(1,new Vector3(check ? -.003f : .009f,-.008f,0));
+            if (check) toastMark.SetPosition(2,new Vector3(.012f,.010f,0));
+            crossStroke.positionCount = 2;
+            crossStroke.SetPosition(0,new Vector3(-.010f,-.008f,0));
+            crossStroke.SetPosition(1,new Vector3(.009f,.009f,0));
         }
-        menu.gameObject.SetActive(visible);
+        toastText = text;
+        toastColor = color;
+        toastUntil = Time.unscaledTimeAsDouble + 1.5;
     }
 
-    void ReadMenuInput()
+    void StartRound(bool repeat = false)
     {
-        float y = zoomStick.ReadValue<Vector2>().y;
-        if (Mathf.Abs(y) < .25f)
-            menuStickHeld = false;
-        else if (!menuStickHeld && Mathf.Abs(y) > .65f)
-        {
-            menuStickHeld = true;
-            menuRow = Mathf.Clamp(menuRow + (y > 0f ? -1 : 1), 0, (int)MenuRow.Fixation);
-            RefreshMenu();
-        }
-        if (activate?.WasPressedThisFrame() == true)
-        {
-            ApplyMenuRow((MenuRow)menuRow);
-            if (menu.gameObject.activeSelf) RefreshMenu();
-        }
-    }
-
-    void RefreshMenu()
-    {
-        string[] labels =
-        {
-            $"Vision    {Conditions[(int)selectedCondition]}",
-            "Start pantry search",
-            "Start bottle reading",
-            "Start reading card",
-            $"Reading aids    {AidList(readingAids)}",
-            $"Placement    {(adaptivePlacement ? "Adaptive" : "Fixed")}",
-            $"Automatic hints    {(automaticHints ? "On" : "Off")}",
-            $"Blind spot diameter    {Presets[severity].x:0}°",
-            "Replay task prompt",
-            "Repeat last task",
-            trial == Trial.Dose ? $"Dose answer    {answer + 1}"
-                : trial == Trial.Card ? $"Last readable row    {answer}" : "Reading answer    —",
-            "Submit reading answer",
-            "Reset items",
-            "Check eye tracking",
-        };
-        int first = Mathf.Clamp(menuRow - MenuPageSize + 1, 0, labels.Length - MenuPageSize);
-        for (int row = first; row < first + MenuPageSize; row++)
-            labels[row] = row == menuRow ? $">  <b>{labels[row]}</b>" : $"    {labels[row]}";
-        menuRows.text = string.Join("\n", labels, first, MenuPageSize);
-    }
-
-    void ApplyMenuRow(MenuRow row)
-    {
-        switch (row)
-        {
-            case MenuRow.Vision:
-                SetMenu(false);
-                SetCondition((Condition)(((int)selectedCondition + 1) % Conditions.Length));
-                SetMenu(true);
-                break;
-            case MenuRow.Find: case MenuRow.Dose: case MenuRow.Card:
-                SetMenu(false);
-                StartTrial(row == MenuRow.Find ? Trial.Find : row == MenuRow.Dose ? Trial.Dose : Trial.Card);
-                break;
-            case MenuRow.Aid: case MenuRow.Placement: case MenuRow.Hints: case MenuRow.Size:
-                SetMenu(false);
-                if (trial != Trial.None) Finish("interrupted");
-                if (row == MenuRow.Aid)
-                    readingAids = readingAids == (Aid.Magnifier | Aid.Voice) ? Aid.Magnifier
-                        : readingAids == Aid.Magnifier ? Aid.Voice : Aid.Magnifier | Aid.Voice;
-                else if (row == MenuRow.Placement) adaptivePlacement = !adaptivePlacement;
-                else if (row == MenuRow.Hints) automaticHints = !automaticHints;
-                else
-                {
-                    severity = (severity + 1) % Presets.Length;
-                    SetSeverity();
-                }
-                SetMenu(true);
-                break;
-            case MenuRow.Replay:
-                SetMenu(false);
-                if (trial != Trial.None) Speak(currentPrompt);
-                break;
-            case MenuRow.Repeat:
-                if (lastTrial == Trial.None) break;
-                SetMenu(false);
-                StartTrial(lastTrial, repeat: true);
-                break;
-            case MenuRow.Answer:
-                if (trial == Trial.Dose) answer = (answer + 1) % AMDKitchenLayout.DoseCounts.Length;
-                else if (trial == Trial.Card) answer = (answer + 1) % (kitchen.CardRows.Length + 1);
-                break;
-            case MenuRow.Submit:
-                if (trial != Trial.Dose && trial != Trial.Card) break;
-                SetMenu(false);
-                if (trial == Trial.Card)
-                    Finish(answer == 0 ? "gave_up" : "scored", answer);
-                else
-                {
-                    bool correct = answer + 1 == AMDKitchenLayout.DoseCounts[currentForm];
-                    if (!correct) errors++;
-                    Finish(correct ? "correct" : "wrong");
-                }
-                break;
-            case MenuRow.Reset:
-                foreach (var item in kitchen.Pantry) item.Restore();
-                kitchen.Dose.Restore();
-                SetMenu(false);
-                break;
-            case MenuRow.Fixation:
-                SetMenu(false);
-                if (gazeCheck.Start(log.DirectoryPath, accent))
-                {
-                    if (trial != Trial.None) Finish("interrupted");
-                    voice.Stop();
-                }
-                else
-                    Debug.LogWarning("[AMDKitchen] Fixation check needs an active headset and gaze source.");
-                break;
-        }
-    }
-
-    void SetCondition(Condition value)
-    {
-        if (value == selectedCondition)
-            return;
-        if (trial != Trial.None)
-            Finish("interrupted");
-        selectedCondition = value;
-        mask.mode = value == Condition.Normal ? MaskMode.Off : MaskMode.V1;
-        HideAids();
-        kitchen.Status.text = "";
-    }
-
-    void StartTrial(Trial next, bool repeat = false)
-    {
-        if (trial != Trial.None)
-            Finish("interrupted");
-
-        HideAids();
+        if (trial != Trial.None) Finish("interrupted");
+        if (gazeCheck.Active) gazeCheck.Dispose();
+        kitchen.Bottle.Restore();
         foreach (var item in kitchen.Pantry) item.Restore();
-        kitchen.Dose.Restore();
-        trial = next;
-        lastTrial = next;
-        answer = 0;
+        repeat &= pendingTask == previousTask;
+        desktopTrial = !UnityEngine.XR.XRSettings.isDeviceActive;
+        trial = previousTask = pendingTask;
+
+        condition = pendingCondition;
+        mask.mode = condition == Condition.Normal ? MaskMode.Off : MaskMode.V1;
+        mask.scotomaDiameter = Diameters[diameterIndex];
+        toastUntil = 0;
+        submittedDose = 0;
+        mask.blurOuterRadius = 10f;
+        mask.irregularity = .15f;
         trialId++;
-        errors = activations = autoHints = 0;
-        panelTrackedSeconds = panelOccludedSeconds = panelOutOfFrameSeconds = 0d;
-        panelMoves = 0;
-        panelGazeSource = "";
-        searchTime = readDwell = 0f;
-        automaticOffer = false;
-        dwellLabel = null;
+        errors = activations = panelMoves = peakZoom = 0;
         zoom = 2;
-        started = Time.realtimeSinceStartupAsDouble;
-        nextSample = 0;
-        condition = selectedCondition switch
-        {
-            Condition.AMDNoAid => "amd_noaid",
-            Condition.AMDWithAid => "amd_aid",
-            _ => "normal",
-        };
-        enabledAtStart = AidList(EnabledAids);
+        tracked = occluded = outside = 0;
+        trayReady = null;
+        kitchen.SetTrayReady(false);
+
         if (trial == Trial.Find)
         {
             if (!repeat)
             {
-                target = kitchen.Pantry[FindSlots[findIndex]];
-                currentPrompt = findPrompts[findIndex];
-                findIndex = (findIndex + 1) % FindSlots.Length;
-                layoutSeed = unchecked(sessionSeed * 397 ^ trialId);
+                previousPromptIndex = findIndex;
+                findIndex = (findIndex+1)%FindSlots.Length;
+                target = kitchen.Pantry[FindSlots[previousPromptIndex]];
+                layoutSeed = unchecked(sessionSeed*397 ^ trialId);
                 ShufflePantry(layoutSeed);
             }
-            kitchen.Prompt.text = $"Find {target.name}. Aim at the tray and release the grip.";
-        }
-        else if (trial == Trial.Dose)
-        {
-            if (!repeat)
-            {
-                currentForm = doseFormIndex;
-                doseFormIndex = (doseFormIndex + 1) % AMDKitchenLayout.DoseCounts.Length;
-            }
-            kitchen.Dose.label.text = AMDKitchenLayout.DoseText(currentForm);
-            currentPrompt = dosePrompt;
-            kitchen.Prompt.text = "Turn the vitamin bottle. How many tablets does the demo label say to take?";
+            roundPrompt = findPrompts != null && previousPromptIndex < findPrompts.Length ? findPrompts[previousPromptIndex] : null;
+            taskTitle = "Find the " + target.name.ToLowerInvariant();
+            compactTask = "Bring the " + target.name.ToLowerInvariant() + " to the tray";
+            objective = taskTitle + ". Put it on the tray.";
         }
         else
         {
-            if (!repeat)
-            {
-                currentForm = cardFormIndex;
-                cardFormIndex = (cardFormIndex + 1) % AMDKitchenLayout.CardForms.Length;
-            }
-            for (int index = 0; index < kitchen.CardRows.Length; index++)
-                kitchen.CardRows[index].text = AMDKitchenLayout.CardForms[currentForm][index];
-            currentPrompt = cardPrompt;
-            kitchen.Prompt.text = "Read the card from the top. Stop at the first unreadable line.";
+            if (!repeat) dose = doses.Next(1,5);
+            kitchen.DoseLabel.text = $"Take {dose} {(dose == 1 ? "tablet" : "tablets")} daily";
+            roundPrompt = Clip("read_bottle");
+            taskTitle = "Read the dose";
+            compactTask = "Choose the daily tablet count";
+            objective = "Read the bottle dose. Point at the matching number and pull the right trigger.";
         }
 
-        kitchen.Status.text = EnabledAids == 0 ? "Aids off for this trial." : "X or A: help with this task.";
-        bool reading = trial != Trial.Find;
-        kitchen.SetReadPrompt(reading, kitchen.Prompt.text);
-        kitchen.Prompt.gameObject.SetActive(!reading);
-        Speak(currentPrompt);
+        kitchen.Status.text = "";
+        started = Time.realtimeSinceStartupAsDouble;
+        nextSample = 0;
+        ReplayInstructions();
     }
+
+    void ReplayInstructions()
+    {
+        if (trial == Trial.Bottle && condition == Condition.Sound) aidShown = false;
+        if (introduction != null) StopCoroutine(introduction);
+        voice.Stop();
+        introduction = StartCoroutine(Announce(roundPrompt));
+    }
+    void UseHelp()
+    {
+        if (condition is Condition.Normal or Condition.NoAid) return;
+        if (condition == Condition.Sound && trial == Trial.Bottle)
+        {
+            if (aidShown && voice.isPlaying) { HideHelp(); return; }
+            aidShown = true;
+            activations++;
+            PlayClip(Clip("dose_" + dose));
+            return;
+        }
+        if (aidShown) HideHelp();
+        else
+        {
+            if (trial == Trial.Bottle)
+            {
+                if (!AMDKitchenAidView.TryCreate(mask,out var view)) return;
+                magnifierAnchor = view.ReadingAnchorBelow(kitchen.DoseLabel.transform.position, AMDKitchenLayout.MagnifierSize);
+                kitchen.Magnified.text = kitchen.DoseLabel.text;
+                zoomStickHeld = true;
+                ApplyZoom();
+            }
+            activations++;
+            aidShown = true;
+        }
+    }
+    void UpdateZoom()
+    {
+        Vector2 stick = zoomStick.ReadValue<Vector2>();
+        if (stick.sqrMagnitude < .09f) zoomStickHeld = false;
+        if (!zoomStickHeld && Mathf.Abs(stick.y) > .65f && Mathf.Abs(stick.y) > Mathf.Abs(stick.x) + .12f)
+        {
+            zoomStickHeld = true;
+            zoom = Mathf.Clamp(zoom + (stick.y > 0f ? 1 : -1),2,4);
+            ApplyZoom();
+        }
+    }
+
+    void ApplyZoom()
+    {
+        peakZoom = Mathf.Max(zoom,peakZoom);
+        kitchen.ZoomBadge.text = $"{zoom}× magnifier";
+        kitchen.Magnified.fontSize = kitchen.DoseLabel.fontSize * zoom;
+    }
+
+    void HideHelp()
+    {
+        aidShown = false;
+        lastSpoken = null;
+        if (condition == Condition.Sound) voice.Stop();
+        kitchen.Magnifier.gameObject.SetActive(false);
+        placement.Reset();
+        Array.Clear(cornerOffset,0,4);
+        Array.Clear(cornerOverlap,0,4);
+        Array.Clear(cornerCooldown,0,4);
+        if (corners != null) foreach (var c in corners) c.enabled = false;
+    }
+    Transform RightAimOrigin()
+    {
+        foreach (var hand in pointers)
+            if (hand && hand.isActiveAndEnabled && hand.handedness == InteractorHandedness.Right)
+                return hand.curveOrigin ?? hand.transform;
+        foreach (var hand in fallbackPointers)
+            if (hand && hand.isActiveAndEnabled && hand.handedness == InteractorHandedness.Right)
+                return hand.rayOriginTransform ?? hand.transform;
+        return null;
+    }
+
+    int DoseUnderRay(Ray aim)
+    {
+        if (aim.direction.sqrMagnitude < .5f) return 0;
+        // Only the four answer slots are eligible, even while holding the bottle.
+        float nearest = 5f;
+        int number = 0;
+        for (int i=0; i<kitchen.Answers.Length; i++)
+        {
+            if (!kitchen.Answers[i].Raycast(aim,out var hit,nearest)) continue;
+            nearest = hit.distance;
+            number = i+1;
+        }
+        return number;
+    }
+
+    void PointAtDose(int number)
+    {
+        if (pointedDose == number) return;
+        if (pointedDose > 0)
+            kitchen.AnswerPlates[pointedDose-1].SetPropertyBlock(null);
+        pointedDose = number;
+        if (number == 0) return;
+        answerTint ??= new MaterialPropertyBlock();
+        answerTint.SetColor("_BaseColor",Gold);
+        answerTint.SetColor("_Color",Gold);
+        kitchen.AnswerPlates[number-1].SetPropertyBlock(answerTint);
+    }
+
+    void SubmitDose(int selected)
+    {
+        bool correct = selected == dose;
+        errors = correct ? 0 : 1;
+        Finish(correct ? "correct" : "incorrect",selected);
+        voice.PlayOneShot(correct ? success : errorTone,.55f);
+    }
+    void Finish(string result, int selected = 0)
+    {
+        PointAtDose(0);
+        submittedDose = selected;
+        double end = Time.realtimeSinceStartupAsDouble;
+        log.Trial(participant,trialId,trial.ToString(),trial == Trial.Find ? target.name : "Bottle dosage",condition.ToString(),
+            desktopTrial,trial == Trial.Bottle ? dose : 0,selected,trial == Trial.Find ? layoutSeed : 0,
+            activations,errors,started,end,result,tracked,occluded,outside,panelMoves,peakZoom,condition == Condition.Normal ? 0 : (int)mask.scotomaDiameter);
+        if (!desktopTrial && result == "correct" && condition is Condition.Fixed or Condition.Adaptive)
+        {
+            string key = trial == Trial.Find ? target.name + "/" + layoutSeed : "Bottle/" + dose;
+            key += $"/{mask.scotomaDiameter}°";
+            pairedTimes.TryGetValue(key,out var times);
+            if (condition == Condition.Fixed) times.Fixed = end-started;
+            else times.Adaptive = end-started;
+            pairedTimes[key] = times;
+            if (times.Fixed.HasValue && times.Adaptive.HasValue)
+            {
+                LastComparison = key + " · fixed / adaptive";
+                LastComparisonTimes = new Vector2((float)times.Fixed.Value,(float)times.Adaptive.Value);
+            }
+        }
+        if (introduction != null) { StopCoroutine(introduction); introduction = null; }
+        voice.Stop();
+        HideHelp();
+        trial = Trial.None;
+
+        kitchen.Status.text = "";
+        kitchen.Prompt.text = "";
+        kitchen.SetReadPrompt(false,"");
+        checkStatus.text = "";
+        lastResult = $"{result.Replace('_',' ')}   {end-started:F1} s";
+        mask.mode = MaskMode.Off;
+        if (selected > 0) lastResult += $"   Picked {selected}";
+        if (result == "correct") Toast("Correct",new Color32(61,220,132,255));
+        else if (result == "incorrect") Toast("Not quite",new Color32(255,107,90,255));
+        else Toast(result == "timed_out" ? "Time is up" : "Round ended",Color.white);
+    }
+
+    void LateUpdate()
+    {
+        if (gazeCheck.Active) return;
+        kitchen.AnimateAnswers(pointedDose,Time.unscaledDeltaTime);
+        FollowHud(false);
+        UpdateTrayFeedback();
+        DrawHud();
+        if (!aidShown || condition == Condition.Sound || !AMDKitchenAidView.TryCreate(mask,out var view)) return;
+        float dt = Time.unscaledDeltaTime;
+        if (trial == Trial.Find) { UpdateCorners(view,dt); return; }
+        if (trial != Trial.Bottle) return;
+        if (!validGaze) placement.BreakObservation();
+        if (placement.Tick(kitchen.Magnifier,magnifierAnchor,AMDKitchenLayout.MagnifierSize,view,
+                condition == Condition.Adaptive && validGaze, validGaze ? dt : 0f)) panelMoves++;
+        if (validGaze) SampleVisibility(placement.Occluded,placement.InFrame,dt);
+    }
+    void SampleVisibility(bool overlaps,bool inView,float dt)
+    {
+        aidOverlapNow = overlaps;
+        if (!inView) { outside += dt; return; }
+        tracked += dt;
+        if (overlaps) occluded += dt;
+    }
+#if UNITY_EDITOR
+    internal bool TryGetMagnifierDiagnostic(out Transform panel,out bool occludedNow)
+    {
+        panel = kitchen?.Magnifier;
+        occludedNow = placement.Occluded;
+        return panel != null && panel.gameObject.activeInHierarchy && validGaze;
+    }
+#endif
 
     void ShufflePantry(int seed)
     {
@@ -522,51 +616,17 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             kitchen.Pantry[itemsByShelfSlot[index]].SetShelfPosition(AMDKitchenLayout.PantryPositions[index]);
     }
 
-    void Finish(string result, int row = -1)
-    {
-        if (trial == Trial.None)
-            return;
-
-        log?.Trial(trialId, trial == Trial.Find ? "Find" : "Read", trial == Trial.Find ? target.name : trial.ToString(),
-            condition, Severity[severity].ToLowerInvariant(), enabledAtStart,
-            selectedCondition == Condition.AMDWithAid ? PlacementName : "",
-            selectedCondition == Condition.AMDWithAid && automaticHints, sessionSeed,
-            trial == Trial.Find ? layoutSeed.ToString() : "",
-            trial == Trial.Find ? 0 : currentForm + 1,
-            trial == Trial.Find ? previousTargetSlot + 1 : 0, activations, autoHints,
-            started, Time.realtimeSinceStartupAsDouble, errors, result, row,
-            panelGazeSource, panelTrackedSeconds, panelOccludedSeconds, panelOutOfFrameSeconds, panelMoves);
-        if (result == "correct" && (condition == "amd_noaid" || condition == "amd_aid"))
-        {
-            string key = trial == Trial.Find ? target.name : trial.ToString();
-            string comparisonKey = $"{key}/{severity}/{readingAids}/{PlacementName}/{automaticHints}/{(trial == Trial.Find ? layoutSeed : currentForm)}";
-            correctTimes.TryGetValue(comparisonKey, out var times);
-            if (condition == "amd_noaid") times.NoAid = Elapsed;
-            else times.WithAid = Elapsed;
-            correctTimes[comparisonKey] = times;
-            if (times.NoAid.HasValue && times.WithAid.HasValue)
-            {
-                LastComparison = $"{key} · {Severity[severity]} · {PlacementName}";
-                LastComparisonTimes = new Vector2((float)times.NoAid.Value, (float)times.WithAid.Value);
-            }
-        }
-        if (result != "interrupted")
-            kitchen.Status.text = $"Result: {result.Replace('_',' ')} · {Elapsed:F1} s";
-        trial = Trial.None;
-        HideAids();
-    }
-
     void OnPantryRelease(AMDKitchenItem item)
     {
-        Vector3 local = kitchen.Tray.InverseTransformPoint(item.transform.position);
-        bool overTray = Mathf.Abs(local.x) <= .65f && Mathf.Abs(local.z) <= .68f
-            && item.transform.position.y > kitchen.Tray.position.y - .05f
-            && item.transform.position.y < kitchen.Tray.position.y + .45f;
-        // A seated user can aim at the tray and release without reaching across the room.
-        if (!overTray && item.ReleaseAim is Ray aim)
-            overTray = kitchen.Tray.GetComponent<BoxCollider>().Raycast(aim, out _, 3f);
-        if (trial != Trial.Find || !overTray || (menu != null && menu.gameObject.activeSelf))
+        bool overTray = CanDropInTray(item, item.ReleaseAim);
+        if (trial != Trial.Find)
         {
+            item.Restore();
+            return;
+        }
+        if (!overTray)
+        {
+            Toast("Aim at the tray, then release",Color.white);
             item.Restore();
             return;
         }
@@ -574,7 +634,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         {
             errors++;
             voice.PlayOneShot(errorTone, .55f);
-            kitchen.Status.text = "Wrong item. Try again.";
+            Toast("Not quite",new Color32(255,107,90,255));
             item.Restore();
             return;
         }
@@ -582,142 +642,36 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         float y = kitchen.Tray.position.y + (kitchen.Tray.localScale.y + item.target.size.y) * .5f;
         item.PutAt(new Pose(new Vector3(kitchen.Tray.position.x, y, kitchen.Tray.position.z), Quaternion.identity));
         item.PulseHand(.35f, .11f);
-        voice.PlayOneShot(success, .55f);
         Finish("correct");
+        voice.PlayOneShot(success, .55f);
     }
 
-    Aid AvailableAids => trial == Trial.Find ? Aid.Markers : readingAids;
-
-    void UseAid()
+    bool CanDropInTray(AMDKitchenItem item, Ray? aim)
     {
-        if (EnabledAids == 0)
-            return;
-        if (aidShown)
-        {
-            HideAids();
-            return;
-        }
+        Vector3 offset = item.transform.position - kitchen.Tray.position;
+        Vector3 size = kitchen.Tray.localScale;
+        if (Mathf.Abs(offset.x) <= size.x * .5f + .08f
+            && Mathf.Abs(offset.z) <= size.z * .5f + .08f
+            && offset.y >= -.05f && offset.y <= .45f)
+            return true;
 
-        if (trial == Trial.Find)
-        {
-            aidShown = true;
-            automaticOffer = true;
-            activations++;
-            return;
-        }
-        if (!TryGaze(out Ray ray))
-            return;
-
-        TMP_Text label = NearbyReadingLabel(ray);
-        if (label == null)
-        {
-            kitchen.SetReadPrompt(true, "Look near the reading card or turn the dose label toward you, then press X or A.");
-            return;
-        }
-
-        selectedLabel = label;
-        kitchen.SetReadPrompt(true, kitchen.Prompt.text);
-        magnifierAnchor = label.transform.position + Vector3.up*.35f;
-        fixedPanelRotation = Quaternion.LookRotation(magnifierAnchor - mask.xrCamera.transform.position, Vector3.up);
-        kitchen.Magnified.text = label.text;
-        UpdateZoomText();
-        stickInUse = true;
-        kitchen.ReadingOffer.gameObject.SetActive(false);
-        automaticOffer = true;
-        aidShown = true;
-        activations++;
-        if ((EnabledAids & Aid.Voice) != 0)
-        {
-            activeAidNarration = trial == Trial.Dose
-                ? doseNarrations[currentForm]
-                : cardNarrations[currentForm, Array.IndexOf(kitchen.CardRows, label)];
-            Speak(activeAidNarration);
-        }
+        // Aim at the open volume above the tray, including a small tolerance around the rim.
+        var opening = new Bounds(kitchen.Tray.position + Vector3.up * .08f,
+            new Vector3(size.x + .16f, .22f, size.z + .16f));
+        return aim is Ray ray && opening.IntersectRay(ray, out float distance) && distance <= 4f;
     }
 
-    void UpdateZoom()
+    void UpdateTrayFeedback()
     {
-        Vector2 stick = zoomStick?.ReadValue<Vector2>() ?? Vector2.zero;
-        float y = stick.y;
-        if (stick.sqrMagnitude < .09f)
-            stickInUse = false;
-        else if (!stickInUse && Mathf.Abs(y) > .65f && Mathf.Abs(y) > Mathf.Abs(stick.x) + .12f)
-        {
-            stickInUse = true;
-            zoom = Mathf.Clamp(zoom + (y > 0f ? 1 : -1), 2, 4);
-            UpdateZoomText();
-        }
-    }
-
-    void UpdateZoomText()
-    {
-        kitchen.Magnified.fontSize = selectedLabel.fontSize * zoom;
-        kitchen.ZoomBadge.text = $"{zoom}× magnifier";
-    }
-
-    TMP_Text NearbyReadingLabel(Ray ray)
-    {
-        if (trial == Trial.Dose)
-        {
-            var label = kitchen.Dose.label;
-            Vector3 towardLabel = label.transform.position - ray.origin;
-            return Vector3.Dot(towardLabel, label.transform.forward) > 0f
-                && Vector3.Angle(ray.direction, towardLabel) <= 15f ? label : null;
-        }
-
-        if (Vector3.Dot(kitchen.Card.position - ray.origin, kitchen.Card.forward) <= 0f)
-            return null;
-        TMP_Text nearest = null;
-        float bestAngle = 15f;
-        foreach (TMP_Text row in kitchen.CardRows)
-        {
-            float angle = Vector3.Angle(ray.direction, row.transform.position - ray.origin);
-            if (angle >= bestAngle)
-                continue;
-            bestAngle = angle;
-            nearest = row;
-        }
-        return nearest;
-    }
-
-    void UpdateAutomaticAid(Ray ray)
-    {
-        if (aidShown || automaticOffer || voice.isPlaying)
+        AMDKitchenItem held = trial == Trial.Find
+            ? Array.Find(kitchen.Pantry, item => item.isSelected)
+            : null;
+        bool? ready = held == null ? null : CanDropInTray(held, held.HoldAim);
+        if (ready == trayReady)
             return;
-        if (trial == Trial.Find)
-        {
-            if (target.isSelected || Vector3.Angle(ray.direction, target.transform.position - ray.origin) > 45f)
-                return;
-            searchTime += Time.unscaledDeltaTime;
-            if (searchTime < 8f)
-                return;
-            aidShown = true;
-            activations++;
-        }
-        else
-        {
-            TMP_Text nearby = NearbyReadingLabel(ray);
-            if (nearby == null || nearby != dwellLabel)
-            {
-                dwellLabel = nearby;
-                readDwell = 0f;
-                return;
-            }
 
-            readDwell += Time.unscaledDeltaTime;
-            if (readDwell < 3f)
-                return;
-            if ((EnabledAids & Aid.Magnifier) == 0)
-                return;
-            offeredLabel = nearby;
-            offerAnchor = nearby.transform.position + Vector3.up * .20f;
-            Transform head = mask.xrCamera.transform;
-            offerRotation = Quaternion.LookRotation(offerAnchor - head.position, head.up);
-            offerExpiresAt = Time.unscaledTime + 5f;
-        }
-
-        automaticOffer = true;
-        autoHints++;
+        trayReady = ready;
+        kitchen.SetTrayReady(ready == true);
     }
 
     bool TryGaze(out Ray ray)
@@ -729,14 +683,14 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         return true;
     }
 
-    void UpdateCorners(AMDKitchenAidView view)
+    void UpdateCorners(AMDKitchenAidView view, float dt)
     {
         if (!aidShown || trial != Trial.Find || target == null)
             return;
         if (corners == null)
         {
             cornerMaterial = new Material(accent);
-            cornerMaterial.SetColor("_BaseColor", new Color(1f,.83f,0f));
+            cornerMaterial.SetColor("_BaseColor", AMDKitchenLayout.Yellow);
             corners = new LineRenderer[4];
             for (int index = 0; index < corners.Length; index++)
             {
@@ -752,74 +706,42 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
         Vector3 center = target.label.transform.position - Vector3.forward*.045f;
         float half = Mathf.Max(target.target.size.x, target.target.size.y) * .5f + .028f;
-        for (int index = 0; index < corners.Length; index++)
+        bool overlaps = false, inFrame = true, moved = false;
+        for (int i = 0; i < corners.Length; i++)
         {
-            float x = index % 2 == 0 ? -1f : 1f, y = index < 2 ? -1f : 1f;
-            Vector3 direction = new Vector3(x, y, 0f);
-            Vector3 edgeX = Vector3.right * x * .055f;
-            Vector3 edgeY = Vector3.up * y * .055f;
-            corners[index].enabled = false;
-            // Expand away from the item without jumping to a neighboring package.
-            for (int step = 0; step <= (adaptivePlacement ? 15 : 0); step++)
+            float x = i % 2 == 0 ? -1f : 1f, y = i < 2 ? -1f : 1f;
+            Vector3 diagonal = new(x,y,0);
+            Vector3 dx = Vector3.right*x*.055f, dy = Vector3.up*y*.055f;
+            Vector3 outer = center + diagonal*(half+cornerOffset[i]);
+            bool Safe(Vector3 point) => view.SafeSegment(point-dx,point,.015f) && view.SafeSegment(point,point-dy,.015f);
+            cornerCooldown[i] = Mathf.Max(0,cornerCooldown[i]-dt);
+            cornerOverlap[i] = validGaze && !Safe(outer) ? cornerOverlap[i]+dt : 0;
+            if (condition == Condition.Adaptive && cornerOverlap[i] >= AMDKitchenPanelPlacement.HoldSeconds && cornerCooldown[i] <= 0)
             {
-                Vector3 outer = center + direction * (half + step * .026f);
-                if (adaptivePlacement && (!view.SafeSegment(outer - edgeX, outer, .015f)
-                    || !view.SafeSegment(outer, outer - edgeY, .015f)))
-                    continue;
-
-                corners[index].SetPosition(0, outer - edgeX);
-                corners[index].SetPosition(1, outer);
-                corners[index].SetPosition(2, outer - edgeY);
-                corners[index].enabled = true;
-                break;
+                for (int step = 1; step <= 15; step++)
+                {
+                    float offset = step*.026f;
+                    if (offset <= cornerOffset[i]) continue;
+                    Vector3 candidate = center + diagonal*(half+offset);
+                    if (!Safe(candidate) || !view.IsInFrame(new Pose(candidate,Quaternion.identity),new Vector2(.12f,.12f))) continue;
+                    outer = candidate;
+                    cornerOffset[i] = offset;
+                    cornerCooldown[i] = .5f;
+                    cornerOverlap[i] = 0;
+                    moved = true;
+                    break;
+                }
             }
+            corners[i].SetPosition(0,outer-dx);
+            corners[i].SetPosition(1,outer);
+            corners[i].SetPosition(2,outer-dy);
+            corners[i].enabled = true;
+            overlaps |= !Safe(outer);
+            inFrame &= view.IsInFrame(new Pose(outer,Quaternion.identity),new Vector2(.12f,.12f));
         }
+        if (moved) panelMoves++;
+        if (validGaze) SampleVisibility(overlaps,inFrame,dt);
     }
-
-    void HideAids()
-    {
-        aidShown = false;
-        selectedLabel = null;
-        dwellLabel = null;
-        offeredLabel = null;
-        kitchen.ReadingOffer.gameObject.SetActive(false);
-        kitchen.Magnifier.gameObject.SetActive(false);
-        magnifierPlacement.Reset();
-        offerPlacement.Reset();
-        if (voice != null && activeAidNarration != null && voice.clip == activeAidNarration)
-            voice.Stop();
-        activeAidNarration = null;
-        if (corners != null)
-            foreach (LineRenderer corner in corners) corner.enabled = false;
-    }
-
-    void SetSeverity()
-    {
-        Vector3 preset = Presets[severity];
-        mask.scotomaDiameter = preset.x;
-        mask.blurOuterRadius = preset.y;
-        mask.irregularity = preset.z;
-    }
-
-    static string AidList(Aid aids) => aids == 0 ? "No aids" : string.Join("; ", new[]
-    {
-        (aids & Aid.Markers) != 0 ? "Corner markers" : "",
-        (aids & Aid.Magnifier) != 0 ? "Magnifier" : "",
-        (aids & Aid.Voice) != 0 ? "Read aloud" : "",
-    }.Where(name => name.Length != 0));
-
-    static AudioClip LoadClip(string name) => Resources.Load<AudioClip>("KitchenVoice/"+name);
-
-    void Speak(AudioClip clip)
-    {
-        if (clip != null)
-        {
-            voice.Stop();
-            voice.clip = clip;
-            voice.Play();
-        }
-    }
-
     static AudioClip MakeTone(string name, float frequency, float duration)
     {
         const int rate = 22050;
@@ -829,5 +751,461 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         var clip = AudioClip.Create(name,data.Length,1,rate,false);
         clip.SetData(data,0);
         return clip;
+    }
+    // Desktop controls and spectator rendering
+    static readonly Color Surface = new Color32(30,30,30,255);
+    static readonly Color Edge = new Color32(116,116,116,255);
+    static readonly Color Error = new Color32(255,107,90,255);
+    static readonly Color Gold = AMDKitchenLayout.Yellow;
+    static readonly string[] VisionNames = {
+        "Normal vision", "AMD · no help", "AMD · help stays put",
+        "AMD · help avoids blind spot", "AMD · sound help"
+    };
+    Canvas desktop;
+    RectTransform sidebar, dropdown;
+    TMP_InputField idField;
+    TMP_Text liveTask, liveVision, timer, result, overlap, checkStatus;
+    Button vision, startButton, stopButton, checkButton, replayButton;
+    readonly Button[] tasks = new Button[2], sizes = new Button[3], choices = new Button[5];
+    bool aidOverlapNow;
+    float nextRefresh;
+    Camera spectator;
+    RenderTexture clean, simulated;
+    RawImage picture;
+    Material diagnostic;
+    readonly RectTransform[] borderLines = new RectTransform[4];
+
+    static RectTransform Node(Transform parent, string label)
+    {
+        var rect = (RectTransform)new GameObject(label,typeof(RectTransform)).transform;
+        rect.SetParent(parent,false);
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = rect.offsetMax = Vector2.zero;
+        return rect;
+    }
+
+    static Image Fill(RectTransform rect, Color color)
+    {
+        var image = rect.gameObject.AddComponent<Image>();
+        image.color = color;
+        image.raycastTarget = false;
+        return image;
+    }
+
+    TMP_Text Label(RectTransform rect,string value,int size = 18)
+    {
+        var text = rect.gameObject.AddComponent<TextMeshProUGUI>();
+        text.font = font != null ? font : TMP_Settings.defaultFontAsset;
+        text.fontSize = size;
+        text.fontSizeMax = size;
+        text.fontSizeMin = 14;
+        text.enableAutoSizing = true;
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        text.alignment = TextAlignmentOptions.MidlineLeft;
+        text.raycastTarget = false;
+        text.color = Color.white;
+        text.text = value;
+        return text;
+    }
+
+    RectTransform Row(string name,int height,bool horizontal = false)
+    {
+        var row = Node(sidebar,name);
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+        if (horizontal)
+        {
+            var group = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            group.spacing = 8;
+            group.childControlWidth = group.childControlHeight = true;
+            group.childForceExpandWidth = group.childForceExpandHeight = true;
+        }
+        return row;
+    }
+
+    Button Control(RectTransform parent,string name,Action action)
+    {
+        var box = Node(parent,name);
+        var frame = Fill(box,Edge);
+        frame.raycastTarget = true;
+        var face = Node(box,"Face");
+        face.sizeDelta = Vector2.one * -3;
+        var background = Fill(face,Surface);
+        var caption = Node(face,"Caption");
+        caption.sizeDelta = new Vector2(-12,0);
+        Label(caption,name,22).alignment = TextAlignmentOptions.Center;
+        var button = box.gameObject.AddComponent<Button>();
+        button.targetGraphic = background;
+        button.navigation = new Navigation { mode = Navigation.Mode.None };
+        var colors = button.colors;
+        colors.highlightedColor = new Color(1.25f,1.25f,1.25f);
+        colors.pressedColor = Color.gray;
+        button.colors = colors;
+        button.onClick.AddListener(() => { action(); RefreshDesktop(); });
+        return button;
+    }
+
+    static void Paint(Button button,bool selected,bool enabled,bool danger = false)
+    {
+        button.interactable = enabled;
+        button.GetComponent<Image>().color = selected ? Gold : danger ? Error : Edge;
+        button.targetGraphic.color = selected ? Gold : Surface;
+        button.GetComponentInChildren<TMP_Text>().color = selected ? Color.black :
+            !enabled ? Color.gray : danger ? Error : Color.white;
+    }
+
+    RectTransform goodMark, badMark, play;
+    static void Stroke(RectTransform parent,Vector2 a,Vector2 b,Color tint)
+    {
+        var bar = Node(parent,"Stroke");
+        bar.anchorMin = bar.anchorMax = Vector2.one*.5f;
+        bar.anchoredPosition = (a+b)*.5f;
+        bar.sizeDelta = new Vector2((b-a).magnitude+1,2.5f);
+        bar.localRotation = Quaternion.Euler(0,0,Mathf.Atan2(b.y-a.y,b.x-a.x)*Mathf.Rad2Deg);
+        Fill(bar,tint);
+    }
+
+    void BuildDesktop()
+    {
+        var root = Node(null,"Kitchen operator");
+        desktop = root.gameObject.AddComponent<Canvas>();
+        desktop.renderMode = RenderMode.ScreenSpaceOverlay;
+        desktop.targetDisplay = 0;
+        desktop.sortingOrder = 500;
+        root.gameObject.AddComponent<GraphicRaycaster>();
+        var right = Node(root,"Headset preview");
+        right.offsetMin = new Vector2(360,0);
+        Fill(right,new Color32(14,14,14,255));
+        picture = Node(right,"Simulation").gameObject.AddComponent<RawImage>();
+        picture.raycastTarget = false;
+        var fit = picture.gameObject.AddComponent<AspectRatioFitter>();
+        fit.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+        fit.aspectRatio = 16f/9;
+        picture.gameObject.AddComponent<RectMask2D>();
+        for (int i=0;i<4;i++)
+        {
+            var line = borderLines[i] = Node(picture.transform,"Aid edge");
+            line.anchorMin = line.anchorMax = Vector2.zero;
+            Fill(line,Color.white);
+            line.gameObject.SetActive(false);
+        }
+
+        sidebar = Node(root,"Operator panel");
+        sidebar.anchorMax = Vector2.up;
+        sidebar.sizeDelta = new Vector2(360,0);
+        sidebar.anchoredPosition = new Vector2(180,0);
+        Fill(sidebar,Surface).raycastTarget = true;
+        var stack = sidebar.gameObject.AddComponent<VerticalLayoutGroup>();
+        stack.padding = new RectOffset(16,16,16,16);
+        stack.spacing = 12;
+        stack.childControlWidth = stack.childControlHeight = true;
+        stack.childForceExpandHeight = false;
+
+        Label(Row("Session",28),"<b>Session</b>",22);
+        var id = Row("Participant",40,true);
+        Label(Node(id,"ID"),"Participant ID");
+        var field = Node(id,"Entry");
+        var bg = Fill(field,new Color32(53,53,53,255));
+        bg.raycastTarget = true;
+        var viewport = Node(field,"Viewport");
+        viewport.sizeDelta = new Vector2(-16,0);
+        viewport.gameObject.AddComponent<RectMask2D>();
+        var value = Label(Node(viewport,"ID text"),"",22);
+        value.enableAutoSizing = false;
+        value.richText = false;
+        field.gameObject.SetActive(false);
+        idField = field.gameObject.AddComponent<TMP_InputField>();
+        idField.targetGraphic = bg;
+        idField.textViewport = viewport;
+        idField.textComponent = value;
+        idField.characterLimit = 16;
+        idField.onValidateInput = (s,i,c) => char.IsLetterOrDigit(c) || c == '_' || (i>0 && c=='-') ? c : '\0';
+        idField.text = participant;
+        idField.onEndEdit.AddListener(v => {
+            if (!string.IsNullOrWhiteSpace(v)) participant = v;
+            idField.SetTextWithoutNotify(participant);
+        });
+
+        field.gameObject.SetActive(true);
+        Label(Row("Round",28),"<b>Round</b>",22);
+        Label(Row("Task",22),"Task");
+        var task = Row("Task choices",44,true);
+        tasks[0] = Control(task,"Find a package",()=>pendingTask=Trial.Find);
+        tasks[1] = Control(task,"Read the bottle",()=>pendingTask=Trial.Bottle);
+        Label(Row("Vision",22),"Vision");
+        vision = Control(Row("Vision choice",44),"Vision",()=>dropdown.gameObject.SetActive(true));
+        var caret = Node(vision.transform,"Down");
+        caret.anchorMin = caret.anchorMax = new Vector2(1,.5f);
+        caret.anchoredPosition = new Vector2(-18,0);
+        caret.sizeDelta = new Vector2(18,20);
+        Stroke(caret,new(-6,3),new(0,-3),Color.white);
+        Stroke(caret,new(0,-3),new(6,3),Color.white);
+        var caption = vision.GetComponentInChildren<TMP_Text>();
+        caption.rectTransform.offsetMax = new Vector2(-32,0);
+        caption.alignment = TextAlignmentOptions.MidlineLeft;
+        Label(Row("Blind spot",22),"Blind spot");
+        var size = Row("Diameter",40,true);
+        for (int i=0;i<sizes.Length;i++)
+        {
+            int index=i;
+            sizes[i]=Control(size,Diameters[i]+"°",()=>diameterIndex=index);
+        }
+        startButton = Control(Row("Start",48),"Start round",()=>StartRound());
+        play = Node(startButton.transform,"Play");
+        play.anchorMin = play.anchorMax = new Vector2(0,.5f);
+        play.anchoredPosition = new Vector2(82,0);
+        for (int i=0;i<7;i++)
+            Stroke(play,new(i*2,-8+i*1.25f),new(i*2,8-i*1.25f),Color.black);
+        var actions = Row("Actions",42,true);
+        checkButton = Control(actions,"Check eye tracking",BeginCheck);
+        replayButton = Control(actions,"Replay prompt",ReplayInstructions);
+        stopButton = Control(Row("Stop",40),"Stop round",StopDesktop);
+        Label(Row("Live",28),"<b>Live</b>",22);
+        liveTask = Label(Row("Current task",26),"",22);
+        liveVision = Label(Row("Current vision",26),"",22);
+        timer = Label(Row("Elapsed",24),"");
+        overlap = Label(Row("Occlusion",24),"");
+        result = Label(Row("Result",26),"");
+        goodMark = Node(result.transform,"Correct");
+        badMark = Node(result.transform,"Incorrect");
+        foreach (var mark in new[]{goodMark,badMark})
+        {
+            mark.anchorMin = mark.anchorMax = new Vector2(1,.5f);
+            mark.anchoredPosition = new Vector2(-14,0);
+        }
+        Color ok = new Color32(61,220,132,255);
+        Stroke(goodMark,new(-8,0),new(-3,-5),ok);
+        Stroke(goodMark,new(-3,-5),new(7,6),ok);
+        Stroke(badMark,new(-6,-6),new(6,6),Error);
+        Stroke(badMark,new(-6,6),new(6,-6),Error);
+        checkStatus = Label(Row("Status",24),"");
+        Label(Row("Keys",22),"F1/F2  Task    1–5  Vision    F5–F7  Size");
+        Label(Row("Commands",22),"Space  Start     R  Replay     Esc  Stop");
+
+        dropdown = Node(root,"Vision choices");
+        var blocker = Fill(dropdown,new Color(0,0,0,.42f));
+        blocker.raycastTarget = true;
+        dropdown.gameObject.AddComponent<Button>().onClick.AddListener(()=>dropdown.gameObject.SetActive(false));
+        for (int i=0;i<choices.Length;i++)
+        {
+            int index=i;
+            var option = Node(dropdown,VisionNames[i]);
+            option.anchorMin = option.anchorMax = Vector2.up;
+            option.sizeDelta = new Vector2(328,48);
+            option.anchoredPosition = new Vector2(180,-300-48*i);
+            choices[i]=Control(option,VisionNames[i],()=>{
+                pendingCondition=(Condition)index;
+                dropdown.gameObject.SetActive(false);
+            });
+        }
+        dropdown.gameObject.SetActive(false);
+        desktop.scaleFactor = Mathf.Min(1f,Screen.height/920f,Screen.width/700f);
+        BuildSpectator();
+        RefreshDesktop();
+    }
+
+    void BeginCheck()
+    {
+        if (!gazeCheck.Start(log.DirectoryPath,accent))
+        {
+            checkStatus.text = "Eye tracking unavailable";
+            return;
+        }
+        hud.gameObject.SetActive(false);
+        checkStatus.text = "Follow the dot in the headset";
+    }
+
+    void EndCheck(string message)
+    {
+        gazeCheck.Dispose();
+        hud.gameObject.SetActive(true);
+        checkStatus.text = message;
+    }
+
+    void StopDesktop()
+    {
+        if (gazeCheck.Active) EndCheck("Eye check stopped");
+        else if (trial != Trial.None) Finish("exited");
+    }
+
+    void UpdateDesktop()
+    {
+        desktop.scaleFactor = Mathf.Min(1f,Screen.height/920f,Screen.width/700f);
+        if (Time.unscaledTime >= nextRefresh)
+        {
+            nextRefresh = Time.unscaledTime+.1f;
+            RefreshDesktop();
+        }
+        var k = Keyboard.current;
+        if (k == null || idField.isFocused) return;
+        if (k.escapeKey.wasPressedThisFrame)
+        {
+            if (dropdown.gameObject.activeSelf) dropdown.gameObject.SetActive(false);
+            else StopDesktop();
+        }
+        else if (trial != Trial.None)
+        {
+            if (!k.rKey.wasPressedThisFrame) return;
+            ReplayInstructions();
+        }
+        else if (!gazeCheck.Active)
+        {
+            if (k.f1Key.wasPressedThisFrame) pendingTask = Trial.Find;
+            else if (k.f2Key.wasPressedThisFrame) pendingTask = Trial.Bottle;
+            else if (k.digit1Key.wasPressedThisFrame) pendingCondition = Condition.Normal;
+            else if (k.digit2Key.wasPressedThisFrame) pendingCondition = Condition.NoAid;
+            else if (k.digit3Key.wasPressedThisFrame) pendingCondition = Condition.Fixed;
+            else if (k.digit4Key.wasPressedThisFrame) pendingCondition = Condition.Adaptive;
+            else if (k.digit5Key.wasPressedThisFrame) pendingCondition = Condition.Sound;
+            else if (k.f5Key.wasPressedThisFrame) diameterIndex = 0;
+            else if (k.f6Key.wasPressedThisFrame) diameterIndex = 1;
+            else if (k.f7Key.wasPressedThisFrame) diameterIndex = 2;
+            else if (k.spaceKey.wasPressedThisFrame) StartRound();
+            else if (k.pKey.wasPressedThisFrame && previousTask == pendingTask) StartRound(true);
+            else return;
+            dropdown.gameObject.SetActive(false);
+        }
+        else return;
+        RefreshDesktop();
+    }
+
+    void RefreshDesktop()
+    {
+        bool running = trial != Trial.None;
+        bool ready = !running && !gazeCheck.Active;
+        idField.interactable = ready;
+        Paint(tasks[0],pendingTask==Trial.Find,ready);
+        Paint(tasks[1],pendingTask==Trial.Bottle,ready);
+        Paint(vision,false,ready);
+        vision.GetComponentInChildren<TMP_Text>().text = VisionNames[(int)pendingCondition];
+        for(int i=0;i<choices.Length;i++) Paint(choices[i],i==(int)pendingCondition,ready);
+        for(int i=0;i<sizes.Length;i++)
+            Paint(sizes[i],pendingCondition!=Condition.Normal && diameterIndex==i,ready && pendingCondition!=Condition.Normal);
+        play.gameObject.SetActive(ready);
+        Paint(startButton,ready,ready);
+        Paint(stopButton,false,!ready,true);
+        Paint(checkButton,false,ready);
+        Paint(replayButton,false,running);
+        liveTask.text = pointedDose > 0 ? $"Pointing at {pointedDose}" : running ? taskTitle : ready ? "Ready" : "Eye tracking check";
+        liveVision.text = running ? VisionNames[(int)condition] +
+            (condition==Condition.Normal ? "" : $"   {Diameters[diameterIndex]}°") : "No active round";
+        var elapsed = TimeSpan.FromSeconds(running ? Elapsed : 0);
+        timer.text = $"Elapsed     {(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
+        overlap.text = "Aid occlusion     " + (running && tracked>0 ? $"{100*occluded/tracked:F1}%" : "—");
+        result.text = "Last result     " + lastResult;
+        result.color = lastResult.StartsWith("correct") ? new Color32(61,220,132,255)
+            : lastResult.StartsWith("incorrect") ? Error : Color.white;
+        goodMark.gameObject.SetActive(lastResult.StartsWith("correct"));
+        badMark.gameObject.SetActive(lastResult.StartsWith("incorrect"));
+        if (running) checkStatus.text = condition is Condition.Normal or Condition.NoAid
+            ? "No help this round" : aidShown ? "Help active" : "Help inactive";
+    }
+
+    void BuildSpectator()
+    {
+        var go = new GameObject("Desktop spectator");
+        spectator = go.AddComponent<Camera>();
+        spectator.enabled = false;
+        go.AddComponent<UniversalAdditionalCameraData>().allowXRRendering = false;
+        clean = new RenderTexture(1280,720,24);
+        simulated = new RenderTexture(1280,720,0);
+        clean.Create();
+        simulated.Create();
+        picture.texture = simulated;
+        diagnostic = new Material(Shader.Find("AMD/GazeMask"));
+        diagnostic.SetFloat("_AMD_PreviewEye",3);
+    }
+
+    IEnumerator CaptureDesktop()
+    {
+        var wait = new WaitForEndOfFrame();
+        double next = 0;
+        while (true)
+        {
+            yield return wait;
+            if (Time.unscaledTimeAsDouble < next) continue;
+            next = Time.unscaledTimeAsDouble+1d/30;
+            var source = mask.xrCamera;
+            spectator.CopyFrom(source);
+            spectator.enabled = false;
+            spectator.targetTexture = clean;
+            spectator.rect = new Rect(0,0,1,1);
+            spectator.transform.SetPositionAndRotation(source.transform.position,source.transform.rotation);
+            spectator.ResetWorldToCameraMatrix();
+            spectator.fieldOfView = 70;
+            spectator.aspect = 16f/9;
+            spectator.ResetProjectionMatrix();
+            var request = new UniversalRenderPipeline.SingleCameraRequest { destination = clean };
+            if (!RenderPipeline.SupportsRenderRequest(spectator,request))
+            {
+                picture.gameObject.SetActive(false);
+                picture.transform.parent.GetComponent<Image>().enabled = false;
+                yield break;
+            }
+            float saved = Shader.GetGlobalFloat("_AMD_Mode");
+            try
+            {
+                Shader.SetGlobalFloat("_AMD_Mode",0);
+                RenderPipeline.SubmitRenderRequest(spectator,request);
+            }
+            finally { Shader.SetGlobalFloat("_AMD_Mode",saved); }
+            mask.GetRecordingProjection(spectator,out var gaze,out var projection);
+            diagnostic.SetVector("_AMD_PreviewGazeTan",gaze);
+            diagnostic.SetVector("_AMD_PreviewProjection",projection);
+            diagnostic.SetMatrix("_AMD_PreviewViewToGuide",mask.GetViewToGuide(spectator.worldToCameraMatrix));
+            diagnostic.SetMatrix("_AMD_PreviewViewToStatus",mask.GetViewToTaskStatus(spectator.worldToCameraMatrix));
+            var cmd = CommandBufferPool.Get("Kitchen desktop");
+            try
+            {
+                Blitter.BlitTexture(cmd,new RenderTargetIdentifier(clean),new RenderTargetIdentifier(simulated),diagnostic,0);
+                Graphics.ExecuteCommandBuffer(cmd);
+            }
+            finally { CommandBufferPool.Release(cmd); }
+            DrawAidBorder();
+        }
+    }
+
+    readonly Vector2[] outline = new Vector2[4];
+    void DrawAidBorder()
+    {
+        bool visible = aidShown && validGaze && (condition is Condition.Fixed or Condition.Adaptive);
+        for (int i=0;visible && i<4;i++)
+        {
+            Vector3 world;
+            if (trial == Trial.Find)
+            {
+                if (corners == null || !corners[0].enabled) { visible=false; break; }
+                world = corners[i<2 ? i : 5-i].GetPosition(1);
+            }
+            else
+            {
+                Vector2 half = AMDKitchenLayout.MagnifierSize*.5f;
+                world = kitchen.Magnifier.TransformPoint(new Vector3(i is 1 or 2 ? half.x : -half.x,
+                    i<2 ? -half.y : half.y,-.013f));
+            }
+            Vector3 uv = spectator.WorldToViewportPoint(world);
+            visible = uv.z > 0;
+            outline[i] = Vector2.Scale(uv,picture.rectTransform.rect.size);
+        }
+        for(int i=0;i<4;i++)
+        {
+            var edge = borderLines[i];
+            edge.gameObject.SetActive(visible);
+            if (!visible) continue;
+            Vector2 a = outline[i], b = outline[(i+1)%4];
+            edge.anchoredPosition = (a+b)*.5f;
+            edge.sizeDelta = new Vector2((b-a).magnitude,3);
+            edge.localRotation = Quaternion.Euler(0,0,Mathf.Atan2(b.y-a.y,b.x-a.x)*Mathf.Rad2Deg);
+            edge.GetComponent<Image>().color = aidOverlapNow ? Error : new Color32(61,220,132,255);
+        }
+    }
+
+    void ReleaseDesktop()
+    {
+        if (desktop) Destroy(desktop.gameObject);
+        if (spectator) Destroy(spectator.gameObject);
+        Destroy(clean);
+        Destroy(simulated);
+        Destroy(diagnostic);
     }
 }

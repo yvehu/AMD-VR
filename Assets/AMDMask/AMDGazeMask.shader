@@ -37,6 +37,7 @@ Shader "AMD/GazeMask"
             float _AMD_EyeComparison; // 0 off, 1 left dot, 2 right dot
             float _AMD_StereoEnabled;
             float4x4 _AMD_ViewToGuideL, _AMD_ViewToGuideR, _AMD_PreviewViewToGuide;
+            float4x4 _AMD_ViewToStatusL, _AMD_ViewToStatusR, _AMD_PreviewViewToStatus;
             float3 _AMD_EyePositionL, _AMD_EyePositionR;
             float _AMD_PreviewGazeOnly, _AMD_PreviewMaskOverlay;
             float4 _AMD_PreviewGazeTan, _AMD_PreviewProjection;
@@ -136,7 +137,13 @@ Shader "AMD/GazeMask"
                     else if (!leftEye)
                         viewToGuide = _AMD_ViewToGuideR;
 
-                    if (HitsInstructionGuide(t, viewToGuide))
+                    float4x4 viewToStatus = _AMD_ViewToStatusL;
+                    if (preview)
+                        viewToStatus = _AMD_PreviewViewToStatus;
+                    else if (!leftEye)
+                        viewToStatus = _AMD_ViewToStatusR;
+
+                    if (HitsInstructionGuide(t, viewToGuide) || HitsInstructionGuide(t, viewToStatus))
                         return half4(src, 1);
                 }
                 float ecc = degrees(acos(saturate(dot(normalize(float3(t, 1)), normalize(float3(g, 1))))));
@@ -157,6 +164,10 @@ Shader "AMD/GazeMask"
                 if (preview && _AMD_PreviewGazeOnly > 0.5)
                     return ecc < 0.25 ? half4(1, 0, 0, 1) : half4(src, 1);
 
+
+                // Desktop diagnostic only. Follow the same irregular contour as the mask.
+                if (preview && _AMD_PreviewEye > 2.5 && abs(ecc - Radius(th)) < 0.13)
+                    return half4(1, 0.06, 0.04, 1);
 
                 if (preview && _AMD_PreviewMaskOverlay > 0.5)
                 {

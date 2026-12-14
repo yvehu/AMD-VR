@@ -736,7 +736,34 @@ MonoBehaviour:
   glass: {fileID: 2100000, guid: 09b6b66976d747efaa8916dc9e36ecda, type: 2}
   dark: {fileID: 2100000, guid: 7e04338ebdd240d6bb7705ec0cac124a, type: 2}
   accent: {fileID: 2100000, guid: ab0835a58fd1404c8ebcd3dbf39c8bf8, type: 2}
-  guideArtwork: {fileID: 2100000, guid: 32f1f229b21241df928ce035ccbe4252, type: 2}
+  findPrompts:
+  - {fileID: 8300000, guid: cdfe21b1973043fba5d7b1284b3498f5, type: 3}
+  - {fileID: 8300000, guid: 6e754c39dc6f4a978289cda063204a02, type: 3}
+  - {fileID: 8300000, guid: 3cbfdd9b06da4cbd94c8f99ec7ea71a2, type: 3}
+  - {fileID: 8300000, guid: a6048ba5c9f6421c8fc439d2ed9035ef, type: 3}
+  cardPrompt: {fileID: 8300000, guid: f05e64e4da5d435d9c0d6fbfafed2cfb, type: 3}
+  cardNarrations:
+  - rows:
+    - {fileID: 8300000, guid: cb628d989bd8443889bd8620fb02b3e2, type: 3}
+    - {fileID: 8300000, guid: efa43bb89c42406693b1c03ca0c755b0, type: 3}
+    - {fileID: 8300000, guid: 64a4869617e64582a3795fab402e8a56, type: 3}
+    - {fileID: 8300000, guid: 70a73783526140d49773efe115f24749, type: 3}
+    - {fileID: 8300000, guid: 2548268cbc03404babd90446b326d0b4, type: 3}
+    - {fileID: 8300000, guid: dabc720b4bcc4de9a1d89a80eda1492a, type: 3}
+  - rows:
+    - {fileID: 8300000, guid: 4ba2717a0bcc49db9f284e5b446d8a26, type: 3}
+    - {fileID: 8300000, guid: cd8cc56f07b5435e931e4c1435c86371, type: 3}
+    - {fileID: 8300000, guid: 98cecfefb93c454ebc92f2b591d867de, type: 3}
+    - {fileID: 8300000, guid: aed0bcdfc4364d21b7941d71f2b47055, type: 3}
+    - {fileID: 8300000, guid: 001686b191944e969c19f5b118c57b7d, type: 3}
+    - {fileID: 8300000, guid: 0c3e91a0b353481283f6bd64354dc556, type: 3}
+  - rows:
+    - {fileID: 8300000, guid: 2901387fbc8d4e80ae0ed629b0da73a1, type: 3}
+    - {fileID: 8300000, guid: 9588322d51d448fcb498b533225af904, type: 3}
+    - {fileID: 8300000, guid: 8998628275504c8586494fb73492d4b7, type: 3}
+    - {fileID: 8300000, guid: 2f87d83238a74d40b15768cb0580553a, type: 3}
+    - {fileID: 8300000, guid: 383ef4546ace490a9d18358f2cb7bbeb, type: 3}
+    - {fileID: 8300000, guid: 960922f272d844068bef3bf882394563, type: 3}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

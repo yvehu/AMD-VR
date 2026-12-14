@@ -6,7 +6,7 @@ internal readonly struct AMDKitchenAidView
     const float RelocationMargin = 1.2f;
     static readonly Vector2[] CandidateOffsets =
     {
-        new(0,.34f), new(0,-.34f), new(-.30f,0), new(.30f,0),
+        new(0,-.34f), new(-.30f,0), new(.30f,0), new(0,.34f),
     };
 
     readonly Camera camera;
@@ -37,6 +37,24 @@ internal readonly struct AMDKitchenAidView
         => !SafeSphere(pose.position, size.magnitude * .5f);
 
     internal bool IsInFrame(Pose pose, Vector2 size) => FitsPanel(pose.position, pose.rotation, size);
+
+    internal Pose ReadingAnchorBelow(Vector3 label, Vector2 size)
+    {
+        Vector3 target = camera.WorldToViewportPoint(label);
+        float depth = Mathf.Clamp(target.z * .72f, .80f, 1.45f);
+        Pose best = default;
+        // Start well below the label. Bring the anchor nearer the label only if needed to fit both eyes.
+        for (int step = 0; step < 5; step++)
+        {
+            float drop = .26f - step * .04f;
+            Vector3 position = camera.ViewportToWorldPoint(new Vector3(
+                Mathf.Clamp(target.x, .2f, .8f), Mathf.Clamp(target.y - drop, .12f, .88f), depth));
+            best = new Pose(position, Quaternion.LookRotation(position - camera.transform.position, camera.transform.up));
+            if (FitsPanel(best.position, best.rotation, size))
+                break;
+        }
+        return best;
+    }
 
     internal bool TryFindPlacement(Vector3 anchor, Vector2 size, out Pose placement)
     {

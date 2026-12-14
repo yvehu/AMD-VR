@@ -72,6 +72,7 @@ public sealed class AMDMaskController : MonoBehaviour
 
     [SerializeField, Tooltip("Optional unit-cube guide board whose front face stays legible through the mask.")]
     Transform unmaskedGuide;
+    Transform taskStatusBoard;
 
     [Header("Debug")]
     public bool flipY;
@@ -83,6 +84,7 @@ public sealed class AMDMaskController : MonoBehaviour
     public bool PerEyeActive => perEyeActive;
 
     internal void SetInstructionGuide(Transform guide) => unmaskedGuide = guide;
+    internal void SetTaskStatusBoard(Transform board) => taskStatusBoard = board;
 
     // Global shader property ids (must match AMDGazeMask.shader).
     static readonly int GazeTanL = Shader.PropertyToID("_AMD_GazeTanL");
@@ -107,6 +109,8 @@ public sealed class AMDMaskController : MonoBehaviour
     static readonly int StereoEnabled = Shader.PropertyToID("_AMD_StereoEnabled");
     static readonly int ViewToGuideL = Shader.PropertyToID("_AMD_ViewToGuideL");
     static readonly int ViewToGuideR = Shader.PropertyToID("_AMD_ViewToGuideR");
+    static readonly int ViewToStatusL = Shader.PropertyToID("_AMD_ViewToStatusL");
+    static readonly int ViewToStatusR = Shader.PropertyToID("_AMD_ViewToStatusR");
     static readonly int EyePositionL = Shader.PropertyToID("_AMD_EyePositionL");
     static readonly int EyePositionR = Shader.PropertyToID("_AMD_EyePositionR");
 
@@ -164,6 +168,8 @@ public sealed class AMDMaskController : MonoBehaviour
         Shader.SetGlobalFloat(StereoEnabled, 0f);
         Shader.SetGlobalMatrix(ViewToGuideL, Matrix4x4.zero);
         Shader.SetGlobalMatrix(ViewToGuideR, Matrix4x4.zero);
+        Shader.SetGlobalMatrix(ViewToStatusL, Matrix4x4.zero);
+        Shader.SetGlobalMatrix(ViewToStatusR, Matrix4x4.zero);
         SetComparisonMarkerHidden(false);
 #if UNITY_EDITOR
         if (recordingCapture != null)
@@ -220,6 +226,8 @@ public sealed class AMDMaskController : MonoBehaviour
 
             Shader.SetGlobalMatrix(ViewToGuideL, GetViewToGuide(viewL));
             Shader.SetGlobalMatrix(ViewToGuideR, GetViewToGuide(viewR));
+            Shader.SetGlobalMatrix(ViewToStatusL, GetViewToTaskStatus(viewL));
+            Shader.SetGlobalMatrix(ViewToStatusR, GetViewToTaskStatus(viewR));
 
             // Multipass needs the active eye even when both eyes use the same mask.
             Shader.SetGlobalVector(EyePositionL, viewL.inverse.GetColumn(3));
@@ -241,6 +249,8 @@ public sealed class AMDMaskController : MonoBehaviour
             Matrix4x4 view = xrCamera.worldToCameraMatrix, proj = xrCamera.projectionMatrix;
             Shader.SetGlobalMatrix(ViewToGuideL, GetViewToGuide(view));
             Shader.SetGlobalMatrix(ViewToGuideR, Matrix4x4.zero);
+            Shader.SetGlobalMatrix(ViewToStatusL, GetViewToTaskStatus(view));
+            Shader.SetGlobalMatrix(ViewToStatusR, Matrix4x4.zero);
             if (perEyeActive)
                 SetEyeFromDirection(view, proj, (leftDir + rightDir).normalized, GazeTanL, ProjL);
             else
@@ -296,12 +306,14 @@ public sealed class AMDMaskController : MonoBehaviour
         return true;
     }
 
-    internal Matrix4x4 GetViewToGuide(Matrix4x4 view)
-    {
-        return unmaskedGuide != null && unmaskedGuide.gameObject.activeInHierarchy
-            ? unmaskedGuide.worldToLocalMatrix * view.inverse
+    internal Matrix4x4 GetViewToGuide(Matrix4x4 view) => GetViewToBoard(unmaskedGuide, view);
+
+    internal Matrix4x4 GetViewToTaskStatus(Matrix4x4 view) => GetViewToBoard(taskStatusBoard, view);
+
+    static Matrix4x4 GetViewToBoard(Transform board, Matrix4x4 view)
+        => board != null && board.gameObject.activeInHierarchy
+            ? board.worldToLocalMatrix * view.inverse
             : Matrix4x4.zero;
-    }
 
 #if UNITY_EDITOR
     System.Collections.IEnumerator CaptureRecordingFrame()
@@ -315,6 +327,7 @@ public sealed class AMDMaskController : MonoBehaviour
         }
     }
 
+#endif
     internal void GetRecordingProjection(Camera camera, out Vector4 gazeTan, out Vector4 projection)
     {
         Transform head = xrCamera.transform;
@@ -328,6 +341,7 @@ public sealed class AMDMaskController : MonoBehaviour
         projection = new Vector4(p.m00, p.m11, p.m02, p.m12);
     }
 
+#if UNITY_EDITOR
     void SetComparisonMirror(bool active)
     {
         if (comparisonMirrorActive == active)

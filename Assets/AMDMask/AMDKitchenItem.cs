@@ -17,6 +17,7 @@ public sealed class AMDKitchenItem : XRGrabInteractable
     public TMP_Text label { get; private set; }
     public BoxCollider target { get; private set; }
     public Ray? ReleaseAim { get; private set; }
+    public Ray? HoldAim => isSelected ? GetAim(interactorsSelecting[0]) : null;
     public event Action<AMDKitchenItem> Released;
 
     protected override void Awake()
@@ -46,11 +47,16 @@ public sealed class AMDKitchenItem : XRGrabInteractable
 
     void LateUpdate()
     {
-        if (!isSelected || !selectingHand.HasValue
-            || !InputDevices.GetDeviceAtXRNode(selectingHand.Value).TryGetFeatureValue(CommonUsages.grip, out float grip))
+        if (!isSelected || !selectingHand.HasValue)
             return;
 
-        if (grip > 0.18f)
+        InputDevice controller = InputDevices.GetDeviceAtXRNode(selectingHand.Value);
+        bool hasGripButton = controller.TryGetFeatureValue(CommonUsages.gripButton, out bool gripButton);
+        bool hasGripValue = controller.TryGetFeatureValue(CommonUsages.grip, out float grip);
+        if (!hasGripButton && !hasGripValue)
+            return;
+
+        if (gripButton || grip > .18f)
             releasedAt = -1f;
         else if (releasedAt < 0f)
             releasedAt = Time.unscaledTime;
@@ -60,9 +66,7 @@ public sealed class AMDKitchenItem : XRGrabInteractable
 
     protected override void OnSelectExited(SelectExitEventArgs args)
     {
-        Transform aim = args.interactorObject is NearFarInteractor nearFar ? nearFar.curveOrigin
-            : args.interactorObject is XRRayInteractor ray ? ray.rayOriginTransform : null;
-        ReleaseAim = aim != null ? new Ray(aim.position, aim.forward) : null;
+        ReleaseAim = GetAim(args.interactorObject);
         base.OnSelectExited(args);
         if (isSelected)
             return;
@@ -72,6 +76,18 @@ public sealed class AMDKitchenItem : XRGrabInteractable
             PutAt(shelfPose);
         else
             Released.Invoke(this);
+    }
+
+    static Ray? GetAim(IXRSelectInteractor interactor)
+    {
+        Transform aim = interactor switch
+        {
+            NearFarInteractor nearFar => nearFar.curveOrigin,
+            XRRayInteractor ray => ray.rayOriginTransform,
+            _ => null,
+        };
+        aim ??= interactor.transform;
+        return aim != null ? new Ray(aim.position, aim.forward) : null;
     }
 
     public void PulseHand(float amplitude, float seconds)
