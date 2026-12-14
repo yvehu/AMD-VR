@@ -7,7 +7,7 @@ internal sealed class AMDKitchenPanelPlacement
     internal const float TravelSeconds = .20f;
 
     Pose from, destination;
-    float obstructedFor, travelTime;
+    float obstructedFor, travelTime, cooldown;
     bool moving;
     internal bool Occluded { get; private set; }
     internal bool InFrame { get; private set; }
@@ -15,7 +15,7 @@ internal sealed class AMDKitchenPanelPlacement
     internal void Reset()
     {
         moving = false;
-        travelTime = obstructedFor = 0f;
+        cooldown = travelTime = obstructedFor = 0f;
         Occluded = InFrame = false;
     }
 
@@ -31,7 +31,8 @@ internal sealed class AMDKitchenPanelPlacement
         }
 
         var current = new Pose(panel.position, panel.rotation);
-        if (adaptive && !moving)
+        cooldown = Mathf.Max(0f, cooldown - delta);
+        if (adaptive && !moving && cooldown <= 0f)
         {
             bool obstructed = view.IsOccluded(current, size) || !view.IsInFrame(current, size);
             obstructedFor = obstructed ? obstructedFor + delta : 0f;
@@ -39,6 +40,7 @@ internal sealed class AMDKitchenPanelPlacement
             {
                 from = current;
                 moving = moveStarted = true;
+                cooldown = .50f;
                 travelTime = obstructedFor = 0f;
             }
         }

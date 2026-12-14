@@ -19,6 +19,7 @@ sealed class AMDComparePreview : EditorWindow
     static readonly int PreviewMaskOverlay = Shader.PropertyToID("_AMD_PreviewMaskOverlay");
     static readonly int PreviewGazeTan = Shader.PropertyToID("_AMD_PreviewGazeTan");
     static readonly int PreviewViewToGuide = Shader.PropertyToID("_AMD_PreviewViewToGuide");
+    static readonly int PreviewViewToStatus = Shader.PropertyToID("_AMD_PreviewViewToStatus");
     static readonly int PreviewProjection = Shader.PropertyToID("_AMD_PreviewProjection");
 
     Camera recordingCamera;
@@ -131,6 +132,9 @@ sealed class AMDComparePreview : EditorWindow
             (gaze.y * projection.y - projection.w + 1f) * .5f);
         maskMaterial.SetMatrix(PreviewViewToGuide, viewToGuide);
         simulationMaterial.SetMatrix(PreviewViewToGuide, viewToGuide);
+        Matrix4x4 viewToStatus = controller.GetViewToTaskStatus(recordingCamera.worldToCameraMatrix);
+        maskMaterial.SetMatrix(PreviewViewToStatus, viewToStatus);
+        simulationMaterial.SetMatrix(PreviewViewToStatus, viewToStatus);
         CommandBuffer commands = CommandBufferPool.Get("AMD recording views");
         try
         {
@@ -328,9 +332,9 @@ sealed class AMDComparePreview : EditorWindow
             EditorGUILayout.LabelField(lastKitchenComparison, EditorStyles.boldLabel);
             float scale = Mathf.Max(.01f, Mathf.Max(lastKitchenTimes.x, lastKitchenTimes.y));
             EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(), lastKitchenTimes.x / scale,
-                $"No aid · {lastKitchenTimes.x:F1} s");
+                $"Fixed · {lastKitchenTimes.x:F1} s");
             EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(), lastKitchenTimes.y / scale,
-                $"With aid · {lastKitchenTimes.y:F1} s");
+                $"Adaptive · {lastKitchenTimes.y:F1} s");
         }
 
         Rect titles = EditorGUILayout.GetControlRect();

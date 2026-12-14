@@ -7,41 +7,36 @@ COMS E6173 (Columbia University), Yve Hu & Sheng Bai.
 
 Open **Assets → Scenes → AMDKitchen** and enter Play Mode with the HP headset connected. In Edit Mode, the Scene view automatically shows the read-only **AMD Kitchen (Scene Preview)**. Select it in the Hierarchy and press **F** to frame the room. **Window → XR → Refresh AMD Kitchen Scene Preview** rebuilds the preview. The interactive room is created in Play Mode. The original **AMDReadingDemo** remains available for the earlier walkthrough.
 
-### Headset controls
+### Run a kitchen round
 
-| Input | Action |
-| --- | --- |
-| **Y / B** | Open or close the in-headset menu |
-| **Right stick** | In the menu, move up/down to highlight an option. In the room, move left/right to turn, or up/down to zoom while the magnifier is open. |
-| **X / A** | Confirm a menu option, or show/close help for the current task in the aided condition |
-| **Side grip** | Hold to grab. Release over the tray, or aim at the tray and release to place the package. |
+In the desktop Game view, enter a participant ID, choose **Find a package** or **Read the bottle**, select **Vision** and a blind spot diameter, then click **Start round**. The headset waits until the operator starts. Setup is locked during a round.
 
-Stand on the mat. The pantry is in front, the reading counter is to the right, and the controller guide and Amsler grid are to the left.
+| Vision | Find | Read |
+| --- | --- | --- |
+| Normal vision or AMD without help | No aid | No aid |
+| AMD with fixed help | Corner markers | Magnifier |
+| AMD with adaptive help | Repositioned corner markers | Repositioned magnifier |
+| AMD with sound | Point to hear package names | Hear the dose |
 
-### Run the demo
+Use **X / A** for help in the headset. **B / Y** only plays a quiet tick. The operator can click **Replay prompt** or **Stop round**.
 
-Open the menu and confirm **Vision** to cycle through **Normal vision**, **AMD without aids**, and **AMD with aids**. Choose **Start pantry search**, **Start bottle reading**, or **Start reading card**. A task starts when the menu closes. While the menu is open, the mask is paused and the task timer excludes the menu time. Opening the menu dismisses active aids.
+- **Find** at the front pantry. Hold the side grip on the requested item, aim at the tray, and release when the rim indicates it is ready. A correct delivery ends the round immediately. Wrong submissions return to the shelf and count as errors. The pantry round ends after 90 seconds. Timeouts and voluntary exits have distinct CSV outcomes.
+- **Read** at the right counter. Hold the side grip to pick up the bottle and turn it to inspect the back label. Release to put it back on the counter. Read the daily tablet count, point the right controller at one of four numbered tablet buttons, and squeeze the right trigger. The button under the right ray lifts, grows slightly and turns yellow. Its number and tablet icons move together. The headset previews the tablet count before submission. Move off the button to clear the preview. The first valid trigger press ends the round and shows the chosen count with the result. Push the right stick left/right to turn. With the magnifier open, push up/down to switch between 2×, 3× and 4×. Each round starts at 2× and records the peak magnification used.
+- The graded card on the rear wall is a starting-area reading reference. The Amsler grid at the left is generated from straight, uniformly spaced lines. Between rounds, **Check eye tracking** runs the separate nine-point headset gaze check.
 
-- **Pantry search.** Find the named package and place it on the tray. The drop is scored automatically. **X / A** requests corner markers in the aided condition.
-- **Bottle reading.** Turn the dose label toward you. Look near the label and press **X / A** for help. In the menu, set **Dose answer** and select **Submit reading answer**.
-- **Reading card.** Read from the largest row downward. Look near a row and press **X / A** for help. In the menu, set **Last readable row** and submit it as a self-report. Zero means no row was readable.
-- **Replay task prompt** repeats the prompt. **Reset items** puts packages back. **Repeat last task** restores the same task and content for comparison. New pantry trials shuffle shelf positions and rotate targets. New reading trials rotate the text while retaining the same sizes.
-- **Reading aids** cycles both aids, magnifier only, or read aloud only. **Placement** switches between **Fixed** and **Adaptive**. Adaptive reading panels stay at their world-space position until mask overlap or an out-of-view status persists for 300 ms. They then move over 200 ms to a clear position above, below, left, or right. The new position stays put until another sustained obstruction. **Automatic hints** toggles gaze-based offers independently. **Blind spot diameter** cycles 5°, 10° and 15°. Changing a condition or an aid setting ends the current trial. Use **Repeat last task** to try the new setting on the same target.
+### Desktop controls
 
-Reading selects the nearest eligible label or card row within 15° of estimated gaze. Both reading aids use the same selected text. Automatic hints can show corner markers after about eight seconds of valid search gaze or offer magnification after about three seconds near the same label. Hold the trigger, target, mask diameter and magnification constant when comparing placement.
+With the Game view focused and the ID field closed, use **F1/F2** for Find/Read, **1–5** for the five vision settings in order, **F5/F6/F7** for 5°/10°/15°, **Space** to start, **P** to repeat the previous target for the same task, **R** to replay instructions and **Esc** to stop a round or eye check. The right pane renders a head-centered spectator view. The red contour shows the simulated scotoma. The aid border is red for overlap and green for clear. These diagnostics are desktop only. A dash for occlusion means no eligible samples yet.
 
-Open **Window → XR → AMD Eye Comparison Preview** to capture desktop footage. Turn off **Gizmos** for Scene view screenshots. Trial and gaze CSVs appear in **Application.persistentDataPath/logs**.
+### Compare placements in the headset
 
-### Technical validation
+Choose the bottle task with fixed help, start and request help. After answering, choose adaptive help and press **P** to repeat the same target. Select the same core diameter for both visual conditions (default 10°). Adaptive relocation requires 300 ms of sustained obstruction; the magnifier also responds to loss of framing. Relocations have a 0.5 s cooldown. The magnifier travels over 0.2 s. Search corners expand outward and hold their new offset until Help closes.
 
-After headset calibration, choose **Check eye tracking** in the menu. Press **Y / B** to stop early. Keep the headset fit and corrective lenses consistent within a run. The nine amber targets cover ±10° horizontally and ±8° vertically. The fixation CSV reports valid frame counts and the mean and median angular errors over the final 0.85 s of each two-second target. It also reports the time from the Unity target update to the first gaze entry within 2.5° that stays there for at least 100 ms. That interval includes human response and runtime effects. To report eye-tracker or motion-to-photon latency for [issue #3](https://github.com/yvehu/AMD-VR/issues/3), measure eye motion and the output on a synchronized external timebase. Record the headset, runtime, calibration, wearing setup and revision with the data.
+### Technical results
 
-For a technical walkthrough, practice on a separate target, rotate condition order between runs, and use new targets and text forms. Report completion time, wrong choices and the last correctly read row. Reading form, shelf position and aid settings should accompany every result. Use **Repeat last task** for footage with identical content or a matched demonstration, and keep those repetitions out of estimates affected by learning. The project records no completed participant evaluation.\n\n### Record a placement comparison
+Trial and gaze CSVs are written under **Application.persistentDataPath/logs**. Each trial records participant ID, task, condition, input source, target, errors, answer, outcome, Help activations, and elapsed time from the opening prompt to submission. Reading rows include expected and submitted tablet counts. Use completed headset trials for task comparisons and report interrupted rounds separately. Desktop verification rows are marked **desktop**.
 
-- In **AMDKitchen**, turn off automatic hints, use **Magnifier** alone at **2×**, and keep the default **10°** core. Start the card or bottle task and request the magnifier with **X / A**.
-- In **Fixed**, look near the target and then shift your eyes onto the magnifier. The spectator's **Simulated view** displays a red outline for the conservative mask envelope and a red panel border for overlap. A clear panel border is green. These indicators are desktop-only.
-- Change **Placement** to **Adaptive**, choose **Repeat last task**, and repeat the same gaze sequence. Keep the magnifier open through the measured interval. Record the annotated preview for the placement comparison. Use **Save simulated view** to export unannotated PNGs. For the paper teaser, save three matching frames with normal vision, AMD without aids, and AMD with the magnifier.
-- Compare rows whose **panel_gaze_source** is **headset**. Divide **panel_occluded_s** by (**panel_tracked_s** minus **panel_out_of_view_s**) for the in-frame overlap rate. Report out-of-view time separately. Divide **panel_relocations** by **panel_tracked_s** and multiply by 60 for relocations per tracked minute. The overlap rate tracks the simulated geometric envelope. Reading success is a separate outcome.
+For either visual placement, **occlusion_fraction** is the fraction of valid, in-frame, aid-visible time during which the estimated mask overlaps the magnifier envelope or any drawn corner segment. Out-of-view time is recorded separately. An empty fraction means there were no eligible samples. A relocation count records the number of frames on which a move begins. These geometric measures and task accuracy describe different outcomes.
 
 ## Original reading demo
 
@@ -71,12 +66,12 @@ Open **Window → XR → AMD Eye Comparison Preview** while the scene is running
 
 | Aid | Modality | Placement | Trigger | Function |
 | --- | --- | --- | --- | --- |
-| Corner markers | Vision | Item corners, fixed or moved outside the simulated mask | Help button or timed search hint | Localize a requested item |
-| Magnifier | Vision | Fixed window or a window repositioned outside the simulated mask | Help button, optionally preceded by a gaze-based offer | Enlarge and relocate selected text |
-| Read aloud | Hearing | N/A | Help button | Speak the same selected text |
+| Corner markers | Vision | Item corners, fixed or moved outside the simulated mask | Help button | Localize a requested item |
+| Magnifier | Vision | Fixed window or a window repositioned outside the simulated mask | Help button | Enlarge and relocate selected text |
+| Read aloud | Hearing | N/A | Help button | Name a pointed package or speak the current bottle label |
 
 The implementation contribution is using the simulated mask as a placement constraint and providing a fixed-placement baseline for the same aid. The technical walkthrough can show mask clearance and inspect tracking limits. Claims about task performance or clinical benefit require separate evidence.
 
-[SeeingVR](https://www.microsoft.com/en-us/research/project/seeingvr/overview/) covers established magnification and speech aids. [CueSee](https://3dvar.com/Zhao2016CueSee.pdf) informs the pantry search task, and [ForeSee](https://assets15.sigaccess.org/acceptedPapers/114.html) informs the separate magnification window. [XREye](https://www.cg.tuwien.ac.at/research/publications/2020/kroesl-2020-XREye/) provides related context for gaze-contingent visual impairment simulation. The Kitchen presets (5°, 10°, and 15° nominal core diameters) are engineering settings. Record any expert feedback and its provenance before using it to justify a setting.
+[SeeingVR](https://www.microsoft.com/en-us/research/project/seeingvr/overview/) covers established magnification and speech aids. [CueSee](https://3dvar.com/Zhao2016CueSee.pdf) informs the pantry search task, and [ForeSee](https://assets15.sigaccess.org/acceptedPapers/114.html) informs the separate magnification window. [XREye](https://www.cg.tuwien.ac.at/research/publications/2020/kroesl-2020-XREye/) provides related context for gaze-contingent visual impairment simulation. The 10° Kitchen preset is an engineering setting. Record any expert feedback and its provenance before using it to justify a setting.
 
 The Amsler grid serves as an illustration. Future work includes importing independently mapped visual fields and studying personalized placement. The simulation does not model long-term adaptation such as use of a preferred retinal locus, perceptual filling-in, or a separate contrast-sensitivity loss model.\n

@@ -12,6 +12,9 @@ public sealed class AutoGazeSource : MonoBehaviour, IGazeSource
     public MouseGazeSource mouse;
 
     IGazeSource headsetSource;
+#if UNITY_EDITOR
+    internal bool UseMouseInEditor { get; set; }
+#endif
 
     void OnEnable()
     {
@@ -22,7 +25,11 @@ public sealed class AutoGazeSource : MonoBehaviour, IGazeSource
 
     public bool TryGetGaze(out Ray left, out Ray right, out bool perEye)
     {
-        if (XRSettings.isDeviceActive && headsetSource != null)
+        bool useHeadset = XRSettings.isDeviceActive;
+#if UNITY_EDITOR
+        useHeadset &= !UseMouseInEditor;
+#endif
+        if (useHeadset && headsetSource != null)
             return headsetSource.TryGetGaze(out left, out right, out perEye);
 
         if (mouse != null)
