@@ -36,6 +36,7 @@ Shader "AMD/GazeMask"
             float _AMD_FlipY, _AMD_ShowGaze;
             float _AMD_EyeComparison; // 0 off, 1 left dot, 2 right dot
             float _AMD_StereoEnabled;
+            float4x4 _AMD_ViewToGuideL, _AMD_ViewToGuideR, _AMD_PreviewViewToGuide;
             float3 _AMD_EyePositionL, _AMD_EyePositionR;
             float _AMD_PreviewGazeOnly, _AMD_PreviewMaskOverlay;
             float4 _AMD_PreviewGazeTan, _AMD_PreviewProjection;
@@ -91,16 +92,30 @@ Shader "AMD/GazeMask"
                 return sum / wsum;
             }
 
+            bool HitsInstructionGuide(float2 tangent, float4x4 viewToGuide)
+            {
+                // The guide is the front face of a unit cube in its own local space.
+                float3 origin = mul(viewToGuide, float4(0, 0, 0, 1)).xyz;
+                float3 ray = mul(viewToGuide, float4(tangent, -1, 0)).xyz;
+                if (origin.z >= -0.5 || ray.z <= 0.00001)
+                    return false;
+
+                float distance = (-0.5 - origin.z) / ray.z;
+                float2 hit = origin.xy + ray.xy * distance;
+                return all(abs(hit) <= 0.5);
+            }
+
             half4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 float2 uv = input.texcoord;
                 float3 src = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv).rgb;
-                if (_AMD_Mode < 0.5) return half4(src, 1);
+                bool preview = _AMD_PreviewEye > 0.5;
+                if (_AMD_Mode < 0.5 && (!preview || _AMD_PreviewGazeOnly < 0.5))
+                    return half4(src, 1);
 
                 bool leftEye = unity_StereoEyeIndex == 0;
                 bool comparing = _AMD_EyeComparison > 0.5;
-                bool preview = _AMD_PreviewEye > 0.5;
                 #if !defined(USING_STEREO_MATRICES)
                 if (_AMD_StereoEnabled > 0.5 && !preview)
                 {
@@ -113,6 +128,17 @@ Shader "AMD/GazeMask"
                 float4 P = preview ? _AMD_PreviewProjection : (leftEye ? _AMD_ProjL : _AMD_ProjR);
                 float2 g = preview ? _AMD_PreviewGazeTan.xy : (leftEye ? _AMD_GazeTanL.xy : _AMD_GazeTanR.xy);
                 float2 t = UVToTan(uv, P);
+                if (!preview || _AMD_PreviewGazeOnly < 0.5)
+                {
+                    float4x4 viewToGuide = _AMD_ViewToGuideL;
+                    if (preview)
+                        viewToGuide = _AMD_PreviewViewToGuide;
+                    else if (!leftEye)
+                        viewToGuide = _AMD_ViewToGuideR;
+
+                    if (HitsInstructionGuide(t, viewToGuide))
+                        return half4(src, 1);
+                }
                 float ecc = degrees(acos(saturate(dot(normalize(float3(t, 1)), normalize(float3(g, 1))))));
                 float2 d = t - g;
                 float th = atan2(d.y, d.x);
@@ -130,6 +156,7 @@ Shader "AMD/GazeMask"
 
                 if (preview && _AMD_PreviewGazeOnly > 0.5)
                     return ecc < 0.25 ? half4(1, 0, 0, 1) : half4(src, 1);
+
 
                 if (preview && _AMD_PreviewMaskOverlay > 0.5)
                 {

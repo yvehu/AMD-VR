@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "name": "AMDReadingDemoControls",
+  "maps": [
+    {
+      "name": "Reading Demo",
+      "id": "f565c5a2-0cff-4124-b43e-03e06f4269f8",
+      "actions": [
+        {
+          "name": "Next Viewing Station",
+          "type": "Button",
+          "id": "146e3d2b-1154-4673-8a8e-30aaa09a2aa1",
+          "expectedControlType": "Button",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": false
+        },
+        {
+          "name": "Return Carton",
+          "type": "Button",
+          "id": "24859cd6-b5ab-4357-99c8-3f158c835284",
+          "expectedControlType": "Button",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": false
+        },
+        {
+          "name": "Toggle Magnifier",
+          "type": "Button",
+          "id": "c62fcd39-e5c9-46a4-9791-a2ef81b31bc8",
+          "expectedControlType": "Button",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": false
+        },
+        {
+          "name": "Toggle Vision Mode",
+          "type": "Button",
+          "id": "694068b4-33fd-45a7-9731-a27c51dd0cf8",
+          "expectedControlType": "Button",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": false
+        },
+        {
+          "name": "Open Aid Menu",
+          "type": "Button",
+          "id": "9bf8dcf8-3826-493e-9290-2aa41e8e36ea",
+          "expectedControlType": "Button",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": false
+        },
+        {
+          "name": "Navigate Aid Menu",
+          "type": "Value",
+          "id": "872067e4-0570-456a-90be-f7f0ae566e5b",
+          "expectedControlType": "Vector2",
+          "processors": "",
+          "interactions": "",
+          "initialStateCheck": true
+        }
+      ],
+      "bindings": [
+        {
+          "name": "",
+          "id": "8e6575cc-535e-430d-b7a2-664b515a1e3f",
+          "path": "<XRController>{RightHand}/{TriggerButton}",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Next Viewing Station",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "3d418721-7dbc-4b67-b077-f3be6743d8b7",
+          "path": "<XRController>{LeftHand}/{TriggerButton}",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Return Carton",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "9d898b87-fbef-4cc2-9350-264baea68065",
+          "path": "<OculusTouchController>{RightHand}/primaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Magnifier",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "f614831f-b053-434c-bd36-fd255505541f",
+          "path": "<ReverbG2Controller>{RightHand}/primaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Magnifier",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "7f818c11-56e6-4697-a1d8-bf91bbb45b65",
+          "path": "<OculusTouchController>{RightHand}/secondaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Vision Mode",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "50516336-daea-4f82-95ba-e7addb4996ca",
+          "path": "<ReverbG2Controller>{RightHand}/secondaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Vision Mode",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "e58ff4c0-c232-4961-9878-a20e3373a3d0",
+          "path": "<OculusTouchController>{LeftHand}/primaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Magnifier",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "bd28eea3-0006-4133-9ffa-b51d67bd4fb4",
+          "path": "<ReverbG2Controller>{LeftHand}/primaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Magnifier",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "0f78ac27-fe4a-4627-8c8c-4d233162d278",
+          "path": "<OculusTouchController>{LeftHand}/secondaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Vision Mode",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "a197a6cd-8d1e-4a19-a562-4a11c92d3365",
+          "path": "<ReverbG2Controller>{LeftHand}/secondaryButton",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Toggle Vision Mode",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "7ee0e31f-fc49-4562-ba91-1dc955965ff2",
+          "path": "<OculusTouchController>{LeftHand}/thumbstickClicked",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Open Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "274ecde1-028b-4508-b541-1d79152c4145",
+          "path": "<OculusTouchController>{LeftHand}/thumbstick",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Navigate Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "22e8af68-f9a1-4c4b-b5a9-208ca14e3ec2",
+          "path": "<OculusTouchController>{RightHand}/thumbstickClicked",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Open Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "a89055d6-e611-4503-b0ab-1acc20ee8539",
+          "path": "<OculusTouchController>{RightHand}/thumbstick",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Navigate Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "42461d6b-7f4c-4b8c-83fd-f6934f0b4805",
+          "path": "<ReverbG2Controller>{LeftHand}/thumbstickClicked",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Open Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "f8a21674-7208-4566-beab-633bf9eeb7eb",
+          "path": "<ReverbG2Controller>{LeftHand}/thumbstick",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Navigate Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "d39d7c26-46c7-4dda-a21d-498ece1664dc",
+          "path": "<ReverbG2Controller>{RightHand}/thumbstickClicked",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Open Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        },
+        {
+          "name": "",
+          "id": "21f6846b-186d-4d5a-863c-ba2e6bdd5b0b",
+          "path": "<ReverbG2Controller>{RightHand}/thumbstick",
+          "interactions": "",
+          "processors": "",
+          "groups": "",
+          "action": "Navigate Aid Menu",
+          "isComposite": false,
+          "isPartOfComposite": false
+        }
+      ]
+    }
+  ],
+  "controlSchemes": []
+}

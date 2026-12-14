@@ -70,6 +70,9 @@ public sealed class AMDMaskController : MonoBehaviour
     [SerializeField, Tooltip("Optional world-space marker to hide during eye comparison.")]
     Renderer comparisonWorldMarker;
 
+    [SerializeField, Tooltip("Optional unit-cube guide board whose front face stays legible through the mask.")]
+    Transform unmaskedGuide;
+
     [Header("Debug")]
     public bool flipY;
     public bool showGazeCross;
@@ -78,6 +81,8 @@ public sealed class AMDMaskController : MonoBehaviour
 
     /// <summary>True while each eye's patch follows that eye's own gaze (for logging).</summary>
     public bool PerEyeActive => perEyeActive;
+
+    internal void SetInstructionGuide(Transform guide) => unmaskedGuide = guide;
 
     // Global shader property ids (must match AMDGazeMask.shader).
     static readonly int GazeTanL = Shader.PropertyToID("_AMD_GazeTanL");
@@ -100,6 +105,8 @@ public sealed class AMDMaskController : MonoBehaviour
     static readonly int ShowGaze = Shader.PropertyToID("_AMD_ShowGaze");
     static readonly int Comparison = Shader.PropertyToID("_AMD_EyeComparison");
     static readonly int StereoEnabled = Shader.PropertyToID("_AMD_StereoEnabled");
+    static readonly int ViewToGuideL = Shader.PropertyToID("_AMD_ViewToGuideL");
+    static readonly int ViewToGuideR = Shader.PropertyToID("_AMD_ViewToGuideR");
     static readonly int EyePositionL = Shader.PropertyToID("_AMD_EyePositionL");
     static readonly int EyePositionR = Shader.PropertyToID("_AMD_EyePositionR");
 
@@ -121,6 +128,7 @@ public sealed class AMDMaskController : MonoBehaviour
 
     int sentSeed = int.MinValue;
     float sentIrregularity = -1f;
+    Vector4 shapeAmplitudes;
 
     void OnEnable()
     {
@@ -154,6 +162,8 @@ public sealed class AMDMaskController : MonoBehaviour
         Shader.SetGlobalFloat(Mode, 0f);   // leave the screen unmasked
         Shader.SetGlobalFloat(Comparison, 0f);
         Shader.SetGlobalFloat(StereoEnabled, 0f);
+        Shader.SetGlobalMatrix(ViewToGuideL, Matrix4x4.zero);
+        Shader.SetGlobalMatrix(ViewToGuideR, Matrix4x4.zero);
         SetComparisonMarkerHidden(false);
 #if UNITY_EDITOR
         if (recordingCapture != null)
@@ -208,6 +218,9 @@ public sealed class AMDMaskController : MonoBehaviour
             Matrix4x4 viewL = xrCamera.GetStereoViewMatrix(L), projL = xrCamera.GetStereoProjectionMatrix(L);
             Matrix4x4 viewR = xrCamera.GetStereoViewMatrix(R), projR = xrCamera.GetStereoProjectionMatrix(R);
 
+            Shader.SetGlobalMatrix(ViewToGuideL, GetViewToGuide(viewL));
+            Shader.SetGlobalMatrix(ViewToGuideR, GetViewToGuide(viewR));
+
             // Multipass needs the active eye even when both eyes use the same mask.
             Shader.SetGlobalVector(EyePositionL, viewL.inverse.GetColumn(3));
             Shader.SetGlobalVector(EyePositionR, viewR.inverse.GetColumn(3));
@@ -226,6 +239,8 @@ public sealed class AMDMaskController : MonoBehaviour
         else   // editor without a headset: one ordinary camera, treated as the left eye
         {
             Matrix4x4 view = xrCamera.worldToCameraMatrix, proj = xrCamera.projectionMatrix;
+            Shader.SetGlobalMatrix(ViewToGuideL, GetViewToGuide(view));
+            Shader.SetGlobalMatrix(ViewToGuideR, Matrix4x4.zero);
             if (perEyeActive)
                 SetEyeFromDirection(view, proj, (leftDir + rightDir).normalized, GazeTanL, ProjL);
             else
@@ -246,6 +261,46 @@ public sealed class AMDMaskController : MonoBehaviour
         Shader.SetGlobalFloat(Border, border);
         Shader.SetGlobalFloat(FlipY, flipY ? 1f : 0f);
         Shader.SetGlobalFloat(ShowGaze, showGazeCross && !bilateralRecording ? 1f : 0f);
+    }
+
+    internal bool TryGetAidView(out Ray left, out Ray right, out float obscuredRadius)
+    {
+        left = right = default;
+        obscuredRadius = 0f;
+        if (xrCamera == null)
+            return false;
+
+        UpdateShape();
+        UpdateGaze();
+        Transform head = xrCamera.transform;
+        Vector3 fixation = head.TransformPoint(fixationInHead);
+        Vector3 leftOrigin = xrCamera.stereoEnabled
+            ? (Vector3)xrCamera.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3)
+            : head.position;
+        Vector3 rightOrigin = xrCamera.stereoEnabled
+            ? (Vector3)xrCamera.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)
+            : head.position;
+
+        if (perEyeActive && !xrCamera.stereoEnabled)
+        {
+            left = right = new Ray(head.position, head.TransformDirection((leftDirInHead + rightDirInHead).normalized));
+        }
+        else
+        {
+            left = new Ray(leftOrigin, perEyeActive ? head.TransformDirection(leftDirInHead) : fixation - leftOrigin);
+            right = new Ray(rightOrigin, perEyeActive ? head.TransformDirection(rightDirInHead) : fixation - rightOrigin);
+        }
+        float shapeExpansion = shapeAmplitudes.x + shapeAmplitudes.y + shapeAmplitudes.z + shapeAmplitudes.w;
+        float core = scotomaDiameter * .5f * (1f + shapeExpansion);
+        obscuredRadius = Mathf.Max(blurOuterRadius, core + Mathf.Max(edge, warpWidth));
+        return true;
+    }
+
+    internal Matrix4x4 GetViewToGuide(Matrix4x4 view)
+    {
+        return unmaskedGuide != null && unmaskedGuide.gameObject.activeInHierarchy
+            ? unmaskedGuide.worldToLocalMatrix * view.inverse
+            : Matrix4x4.zero;
     }
 
 #if UNITY_EDITOR
@@ -363,7 +418,8 @@ public sealed class AMDMaskController : MonoBehaviour
         System.Func<float> phase = () => (float)(rng.NextDouble() * 2 * Mathf.PI);
 
         // Same draw order as the original design: four amplitudes, then four phases.
-        Shader.SetGlobalVector(ShapeA, new Vector4(amp(), amp() * 0.7f, amp() * 0.5f, amp() * 0.35f));
+        shapeAmplitudes = new Vector4(amp(), amp() * 0.7f, amp() * 0.5f, amp() * 0.35f);
+        Shader.SetGlobalVector(ShapeA, shapeAmplitudes);
         Shader.SetGlobalVector(ShapeP, new Vector4(phase(), phase(), phase(), phase()));
 
         sentSeed = shapeSeed;
