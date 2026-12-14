@@ -1,9 +1,13 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Rendering;
+#if UNITY_EDITOR
+using UnityEngine.XR;
+#endif
 
 public enum MaskMode { Off = 0, V1 = 1, NEIStyle = 2 }
 public enum LockTo { Gaze, Head }
+public enum EyeComparison { Off, LeftDotRightMask, RightDotLeftMask, BilateralRecording }
 
 /// <summary>
 /// Sends the AMD mask shader everything it needs, every frame: where each eye is looking
@@ -59,6 +63,13 @@ public sealed class AMDMaskController : MonoBehaviour
     [Tooltip("Ignore per-eye data and use the combined-gaze fallback, to compare the two.")]
     public bool forceCombinedGaze;
 
+    [Header("Eye comparison")]
+    [Tooltip("Choose an asymmetric eye comparison or Bilateral Recording for the same mask settings in both eyes.")]
+    public EyeComparison eyeComparison;
+
+    [SerializeField, Tooltip("Optional world-space marker to hide during eye comparison.")]
+    Renderer comparisonWorldMarker;
+
     [Header("Debug")]
     public bool flipY;
     public bool showGazeCross;
@@ -87,9 +98,21 @@ public sealed class AMDMaskController : MonoBehaviour
     static readonly int Border = Shader.PropertyToID("_AMD_Border");
     static readonly int FlipY = Shader.PropertyToID("_AMD_FlipY");
     static readonly int ShowGaze = Shader.PropertyToID("_AMD_ShowGaze");
+    static readonly int Comparison = Shader.PropertyToID("_AMD_EyeComparison");
+    static readonly int StereoEnabled = Shader.PropertyToID("_AMD_StereoEnabled");
+    static readonly int EyePositionL = Shader.PropertyToID("_AMD_EyePositionL");
+    static readonly int EyePositionR = Shader.PropertyToID("_AMD_EyePositionR");
 
     IGazeSource gaze;
     InputAction cycle;
+    Renderer hiddenComparisonMarker;
+    bool wasMarkerForcedOff;
+#if UNITY_EDITOR
+    internal static event System.Action<AMDMaskController> RecordingFrameReady;
+    Coroutine recordingCapture;
+    bool comparisonMirrorActive;
+    int previousMirrorMode;
+#endif
 
     // Last good gaze, stored relative to the head. During a blink the patches keep their
     // place in your view instead of jumping to a default spot or sticking to the world.
@@ -110,6 +133,9 @@ public sealed class AMDMaskController : MonoBehaviour
         // Run just before the camera renders, after the head pose's last update,
         // so the mask uses the newest head and gaze pose available this frame.
         RenderPipelineManager.beginCameraRendering += OnBeginCamera;
+#if UNITY_EDITOR
+        recordingCapture = StartCoroutine(CaptureRecordingFrame());
+#endif
 
         if (cycleWithButton)
         {
@@ -126,6 +152,17 @@ public sealed class AMDMaskController : MonoBehaviour
         RenderPipelineManager.beginCameraRendering -= OnBeginCamera;
         if (cycle != null) { cycle.Disable(); cycle.Dispose(); cycle = null; }
         Shader.SetGlobalFloat(Mode, 0f);   // leave the screen unmasked
+        Shader.SetGlobalFloat(Comparison, 0f);
+        Shader.SetGlobalFloat(StereoEnabled, 0f);
+        SetComparisonMarkerHidden(false);
+#if UNITY_EDITOR
+        if (recordingCapture != null)
+        {
+            StopCoroutine(recordingCapture);
+            recordingCapture = null;
+        }
+        SetComparisonMirror(false);
+#endif
     }
 
     /// <summary>Off → V1 gaze-locked → V1 head-locked → NEI-style → Off.</summary>
@@ -144,6 +181,18 @@ public sealed class AMDMaskController : MonoBehaviour
         if (cam != xrCamera)
             return;   // ignore the Scene view and any other camera
 
+        EyeComparison comparison = cam.stereoEnabled && mode != MaskMode.Off
+            ? eyeComparison
+            : EyeComparison.Off;
+        bool bilateralRecording = eyeComparison == EyeComparison.BilateralRecording;
+        if (bilateralRecording)
+            comparison = EyeComparison.Off;
+        bool comparingEyes = comparison != EyeComparison.Off;
+        SetComparisonMarkerHidden(comparingEyes || bilateralRecording);
+#if UNITY_EDITOR
+        SetComparisonMirror(comparingEyes);
+#endif
+
         UpdateShape();
         UpdateGaze();
 
@@ -158,6 +207,10 @@ public sealed class AMDMaskController : MonoBehaviour
             var R = Camera.StereoscopicEye.Right;
             Matrix4x4 viewL = xrCamera.GetStereoViewMatrix(L), projL = xrCamera.GetStereoProjectionMatrix(L);
             Matrix4x4 viewR = xrCamera.GetStereoViewMatrix(R), projR = xrCamera.GetStereoProjectionMatrix(R);
+
+            // Multipass needs the active eye even when both eyes use the same mask.
+            Shader.SetGlobalVector(EyePositionL, viewL.inverse.GetColumn(3));
+            Shader.SetGlobalVector(EyePositionR, viewR.inverse.GetColumn(3));
 
             if (perEyeActive)
             {
@@ -180,6 +233,8 @@ public sealed class AMDMaskController : MonoBehaviour
         }
 
         Shader.SetGlobalFloat(Mode, (float)mode);
+        Shader.SetGlobalFloat(Comparison, (float)comparison);
+        Shader.SetGlobalFloat(StereoEnabled, xrCamera.stereoEnabled ? 1f : 0f);
         Shader.SetGlobalFloat(RadiusDeg, scotomaDiameter / 2f);
         Shader.SetGlobalFloat(EdgeDeg, edge);
         Shader.SetGlobalFloat(GreyMix, greyMix);
@@ -190,7 +245,67 @@ public sealed class AMDMaskController : MonoBehaviour
         Shader.SetGlobalFloat(BlurPeakDeg, blurPeak);
         Shader.SetGlobalFloat(Border, border);
         Shader.SetGlobalFloat(FlipY, flipY ? 1f : 0f);
-        Shader.SetGlobalFloat(ShowGaze, showGazeCross ? 1f : 0f);
+        Shader.SetGlobalFloat(ShowGaze, showGazeCross && !bilateralRecording ? 1f : 0f);
+    }
+
+#if UNITY_EDITOR
+    System.Collections.IEnumerator CaptureRecordingFrame()
+    {
+        var endOfFrame = new WaitForEndOfFrame();
+        while (true)
+        {
+            yield return endOfFrame;
+            if (xrCamera != null)
+                RecordingFrameReady?.Invoke(this);
+        }
+    }
+
+    internal void GetRecordingProjection(Camera camera, out Vector4 gazeTan, out Vector4 projection)
+    {
+        Transform head = xrCamera.transform;
+        Matrix4x4 view = camera.worldToCameraMatrix;
+        Vector3 gazeInView = perEyeActive
+            ? view.MultiplyVector(head.TransformDirection((leftDirInHead + rightDirInHead).normalized))
+            : view.MultiplyPoint(head.TransformPoint(fixationInHead));
+        float depth = Mathf.Max(-gazeInView.z, 1e-3f);
+        gazeTan = new Vector4(gazeInView.x / depth, gazeInView.y / depth, 0f, 0f);
+        Matrix4x4 p = camera.projectionMatrix;
+        projection = new Vector4(p.m00, p.m11, p.m02, p.m12);
+    }
+
+    void SetComparisonMirror(bool active)
+    {
+        if (comparisonMirrorActive == active)
+            return;
+
+        comparisonMirrorActive = active;
+        if (active)
+        {
+            previousMirrorMode = XRSRPSettings.mirrorViewMode;
+            XRSRPSettings.mirrorViewMode = XRMirrorViewBlitMode.SideBySide;
+        }
+        else if (XRSRPSettings.mirrorViewMode == XRMirrorViewBlitMode.SideBySide)
+        {
+            XRSRPSettings.mirrorViewMode = previousMirrorMode;
+        }
+    }
+#endif
+
+    void SetComparisonMarkerHidden(bool hide)
+    {
+        Renderer markerToHide = hide ? comparisonWorldMarker : null;
+        if (hiddenComparisonMarker == markerToHide)
+            return;
+
+        if (hiddenComparisonMarker != null)
+            hiddenComparisonMarker.forceRenderingOff = wasMarkerForcedOff;
+
+        hiddenComparisonMarker = markerToHide;
+        if (hiddenComparisonMarker != null)
+        {
+            wasMarkerForcedOff = hiddenComparisonMarker.forceRenderingOff;
+            hiddenComparisonMarker.forceRenderingOff = true;
+        }
     }
 
     /// <summary>
