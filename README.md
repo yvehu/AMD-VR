@@ -7,9 +7,24 @@ COMS E6173 (Columbia University), Yve Hu & Sheng Bai.
 
 Open **Assets → Scenes → AMDKitchen** and enter Play Mode with the HP headset connected. In Edit Mode, the Scene view automatically shows the read-only **AMD Kitchen (Scene Preview)**. Select it in the Hierarchy and press **F** to frame the room. **Window → XR → Refresh AMD Kitchen Scene Preview** rebuilds the preview. The interactive room is created in Play Mode. The original **AMDReadingDemo** remains available for the earlier walkthrough.
 
+### Before each wearer
+
+1. Fit the headset and run HP/Tobii calibration through Oasis for this wearer.
+2. Enter the participant ID and mark **HP eye calibration done for this person**. Changing the ID resets this reminder. It never blocks a demo.
+3. Select **Check eye accuracy** for the nine-point measurement. It measures gaze error and does not calibrate the headset.
+4. Choose **AMD without help**, **Central**, **Same**, then press **L** for Free look. On desktop without a headset, use the mouse over the preview and leave the calibration box unchecked.
+
+### Opening 30 seconds
+
+Start with the preview visible and operator overlays off. Keep the head still and look from the shelf to the counter. Press **V** twice to compare normal vision and AMD, then use **[** and **]** or drag the size slider. **Esc** exits. Starting a round also exits Free look. **O** toggles desktop diagnostics.
+
+The slider runs from 2 to 25 degrees in half-degree steps. Brackets step by one degree. For different eyes select the eye to edit. Healthy is a separate preset. For central spots the outer blur radius is half the diameter plus five degrees. Multi-spot layouts retain their own fade around each spot.
+
+The session CSV records starting sizes. During a round, changes are recorded in a matching events CSV with monotonic time in seconds, trial ID, size_both_deg / size_left_deg / size_right_deg and the new value. Exclude resized rounds from controlled comparisons. They are skipped by the automatic paired timing summary.
+
 ### Run a kitchen round
 
-In the desktop Game view, enter a participant ID, choose **Find a package** or **Read the bottle**, select **Vision** and a blind spot diameter, then click **Start round**. The headset waits until the operator starts. Setup is locked during a round.
+In the desktop Game view, enter a participant ID, choose **Find a package** or **Read the bottle**, select **Vision** and a blind spot diameter, then click **Start round**. The headset waits until the operator starts. Size, eye selection for size editing, desktop view and overlays remain adjustable during a round.
 
 | Vision | Find | Read |
 | --- | --- | --- |
@@ -19,16 +34,16 @@ In the desktop Game view, enter a participant ID, choose **Find a package** or *
 | AMD with sound | Point to hear package names | Hear the dose |
 | AMD with follow help | Magnifier that follows gaze | Magnifier that follows gaze |
 
-Use **X / A** for help in the headset. **B / Y** only plays a quiet tick. The operator can click **Replay prompt** or **Stop round**.
+Use **X / A** for help in the headset. **B / Y** toggles the extra lens in fixed or adaptive Find and otherwise plays a quiet tick. The operator can click **Replay prompt** or **Stop round**.
 
 - **Find** at the front pantry. Hold the side grip on the requested item, aim at the tray, and release when the rim indicates it is ready. A correct delivery ends the round immediately. Wrong submissions return to the shelf and count as errors. The pantry round ends after 90 seconds. Timeouts and voluntary exits have distinct CSV outcomes.
 - **Read** at the right counter. Hold the side grip to pick up the bottle and turn it to inspect the back label. Release to put it back on the counter. Read the daily tablet count, point the right controller at one of four numbered tablet buttons, and squeeze the right trigger. The button under the right ray lifts, grows slightly and turns yellow. Its number and tablet icons move together. The headset previews the tablet count before submission. Move off the button to clear the preview. The first valid trigger press ends the round and shows the chosen count with the result. Push the right stick left/right to turn. With the magnifier open, push up/down to step through 2×, 3× and 4× (the range is set by **Min Zoom** / **Max Zoom** on AMDKitchenStudy). Each round starts at the minimum and records the peak magnification used.
 - **Magnifier.** The magnifier is a live camera view, not a copy of the label text: a second camera renders the scene with the mask switched off and shows it magnified, so it only ever shows what is actually in view. The window is 26° × 13° at a constant 1.0 m from the head and opens beside the blind spot: directly below it (just under the lowest point of the irregular outline, padded by the wider of the soft edge and the distortion ring plus 1.5° for gaze error), otherwise right, left or above, in the first slot that is clear in both eyes and fits both viewports. With fixed or adaptive help the camera stays aimed at the point you were looking at when you pressed X / A. With follow help the window and the camera follow your gaze, smoothed with a 0.12 s time constant. In the Find task with fixed or adaptive help, X / A still marks the item with corner marks, and **B / Y** (M on the keyboard) toggles a frozen magnifier on top of them; the log's **magnifier_opens** column counts how often it was opened, while relocations and occlusion still describe the corner marks. The operator panel's **Magnifier view** row appears only for the help settings that can show the magnifier (stays put, avoids blind spot, follows gaze). With fixed or adaptive help the window shows one magnified snapshot taken when you press X / A (a window away from your gaze can't usefully show a live view); zooming re-takes it from the same viewpoint. With follow help you can choose **Live** or **Frozen**. For the Read task you can also choose **Label text**, which brings back the original text magnifier for the Read task: it re-typesets the dose label at zoom × its size, so it knows the text in advance and is a comparison rather than a realistic aid. The trial log's **magnifier_view** column records which view was used.
-- The graded card on the rear wall is a starting-area reading reference. The Amsler grid at the left is generated from straight, uniformly spaced lines. Between rounds, **Check eye tracking** runs the separate nine-point headset gaze check.
+- The graded card on the rear wall is a starting-area reading reference. The Amsler grid at the left is generated from straight, uniformly spaced lines. Between rounds, **Check eye accuracy** runs the separate nine-point headset gaze check.
 
 ### Desktop controls
 
-With the Game view focused and the ID field closed, use **F1/F2** for Find/Read, **1–6** for the six vision settings in order, **F8/F9/F10** for the magnifier view (Live, Frozen, Label text; Live applies only to follow help), **F5/F6/F7** for 10°/15°/20°, **Space** to start, **P** to repeat the previous target for the same task, **R** to replay instructions and **Esc** to stop a round or eye check. The right pane renders a head-centered spectator view. The red contour shows the simulated scotoma. The aid border is red for overlap and green for clear. These diagnostics are desktop only. A dash for occlusion means no eligible samples yet.
+With the Game view focused and the ID field closed, use **F1/F2** for Find/Read, **1–6** for the six vision settings in order, **F8/F9/F10** for the magnifier view (Live, Frozen, Label text; Live applies only to follow help), **F5/F6/F7** for 10°/15°/20°, **Space** to start, **P** to repeat the previous target for the same task, **R** to replay instructions and **Esc** to stop a round or eye check. The right pane renders a head-centered spectator view. With overlays enabled, the red contour shows the simulated scotoma. The aid border is red for overlap and green for clear. These diagnostics are desktop only. A dash for occlusion means no eligible samples yet.
 
 **Blind spots.** Set **Eyes** to **Same** to give both eyes one set of blind-spot settings, or **Different** to set each eye separately (choose the eye in the **Edit** row; **Healthy** leaves that eye's image untouched). For the edited eye, choose:
 
@@ -38,7 +53,7 @@ With the Game view focused and the ID field closed, use **F1/F2** for Find/Read,
 - **Shape** (*1–4*): which outline and, for the scattered patterns, which layout. The same shape number always gives the same result.
 - **Distortion** (*No / Mild / Strong warp*): the strength of the warp around each spot (0×, 1× and 2× the settled 0.2°). The ring's width, waviness and the blur are fixed.
 
-Aids clear every blind spot in each eye; the magnifier goes below the whole blind-spot area (then right, left or above if that doesn't fit). **Desktop: Left eye / Right eye / Both** picks which eye's view the desktop preview draws; **Both** (the default) shows the two eyes side by side, each with its own gaze and blind spots, so these settings can be checked without a headset. Without eye tracking both views follow the mouse. The green/red aid outline is drawn only in the single-eye views. The trial CSV records, per eye, **pattern**, **size_deg**, **bumpiness**, **shape** and **distortion**; **core_diameter_deg** is the larger of the two sizes.
+Aids clear every blind spot in each eye; the magnifier goes below the whole blind-spot area (then right, left or above if that doesn't fit). **Desktop: Left eye / Right eye / Both** picks which eye's view the desktop preview draws; **Both** (the default) shows the two eyes side by side, each with its own gaze and blind spots, so these settings can be checked without a headset. Without eye tracking both views follow the mouse. The optional green/red aid outline is drawn only in the single-eye views. The trial CSV records, per eye, **pattern**, **size_deg**, **bumpiness**, **shape** and **distortion**; **core_diameter_deg** is the larger of the two sizes.
 
 Without a headset, the mouse over the headset preview is your gaze, so the blind spot sits under the cursor. **H** opens and closes help, **M** toggles the extra magnifier in Find, and **Up/Down** steps the magnifier zoom.
 

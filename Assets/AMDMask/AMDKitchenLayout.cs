@@ -46,6 +46,9 @@ internal sealed class AMDKitchenLayout
     }
 
     readonly Renderer[] trayRim = new Renderer[4];
+    readonly Renderer traySign;
+    readonly TMP_Text trayLabel;
+    Material litRim;
     internal readonly TMP_Text Prompt, Status, ZoomBadge;
     readonly TMP_Text readPrompt;
     internal readonly Transform Magnifier;
@@ -133,7 +136,8 @@ internal sealed class AMDKitchenLayout
             trayRim[index * 2 + 1] = Cube("Tray short rim", new Vector3(side*.22f,.970f,1.40f),
                 new Vector3(.018f,.026f,.27f), dark).GetComponent<Renderer>();
         }
-        Text("Tray label", "DROP HERE", new Vector3(0,.955f,1.242f), .46f,.05f,.019f, Quaternion.identity);
+        traySign = Cube("Drop sign", new Vector3(0,.948f,1.242f), new Vector3(.46f,.052f,.008f),dark).GetComponent<Renderer>();
+        trayLabel = Text("Tray label", "DROP HERE", new Vector3(0,.948f,1.236f), .45f,.05f,.024f, Quaternion.identity,Color.white);
         AddCounterDetails();
         Text("Find station title", "PANTRY", new Vector3(0,1.90f,1.61f), 1.4f,.11f,.052f, Quaternion.identity);
         Prompt = Text("Current task", "", new Vector3(0,2.52f,1.89f),
@@ -374,8 +378,21 @@ internal sealed class AMDKitchenLayout
 
     internal void SetTrayReady(bool ready)
     {
+        if (ready && litRim == null)
+        {
+            litRim = new Material(paper) { color = Color.white };
+            litRim.EnableKeyword("_EMISSION");
+            litRim.SetColor("_EmissionColor",Color.white * 1.4f);
+        }
         foreach (Renderer rim in trayRim)
-            rim.sharedMaterial = ready ? paper : dark;
+            rim.sharedMaterial = ready ? litRim : dark;
+        traySign.sharedMaterial = ready ? litRim : dark;
+        trayLabel.color = ready ? Color.black : Color.white;
+    }
+
+    internal void ReleaseTrayMaterial()
+    {
+        if (litRim != null) Object.Destroy(litRim);
     }
 
     enum GuideSymbol { Package, Bottle, Grip, Trigger, Stick, Corners, Lens, Speaker }
