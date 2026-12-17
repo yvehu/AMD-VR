@@ -17,7 +17,7 @@ internal sealed class AMDKitchenLog : IDisposable
             string session = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
             trials = new StreamWriter(Path.Combine(DirectoryPath, $"session_{session}.csv"));
             gaze = new StreamWriter(Path.Combine(DirectoryPath, $"gaze_{session}.csv"));
-            trials.WriteLine("trial_id,task,target,condition,input,expected_tablets,selected_tablets,layout_seed,help_activations,errors,start_s,end_s,duration_s,result,aid_in_view_tracked_s,aid_overlap_s,aid_out_of_view_s,occlusion_fraction,relocations,peak_magnification,core_diameter_deg,participant_id");
+            trials.WriteLine("trial_id,task,target,condition,input,expected_tablets,selected_tablets,layout_seed,help_activations,errors,start_s,end_s,duration_s,result,aid_in_view_tracked_s,aid_overlap_s,aid_out_of_view_s,occlusion_fraction,relocations,peak_magnification,core_diameter_deg,participant_id,aid_core_overlap_s,core_occlusion_fraction,magnifier_view,magnifier_opens");
             gaze.WriteLine("trial_id,time_s,origin_x,origin_y,origin_z,direction_x,direction_y,direction_z,hit");
             Debug.Log($"[AMDKitchen] Trial logs: {DirectoryPath}");
         }
@@ -29,14 +29,15 @@ internal sealed class AMDKitchenLog : IDisposable
     }
 
     internal void Trial(string participant,int id,string task,string target,string condition,bool desktop,int expected,int selected,
-        int seed,int activations,int errors,double start,double end,string result,double tracked,double overlap,double outside,int moves,int peakZoom,int coreDiameter)
+        int seed,int activations,int errors,double start,double end,string result,double tracked,double overlap,double outside,int moves,int peakZoom,int coreDiameter,double coreOverlap,string magnifierView,int magnifierOpens)
     {
         string Number(int value) => value > 0 ? value.ToString(CultureInfo.InvariantCulture) : "";
         string fraction = tracked > 0 ? (overlap/tracked).ToString("F4",CultureInfo.InvariantCulture) : "";
+        string coreFraction = tracked > 0 ? (coreOverlap/tracked).ToString("F4",CultureInfo.InvariantCulture) : "";
         Write(() =>
         {
             trials?.WriteLine(FormattableString.Invariant(
-                $"{id},{task},{Csv(target)},{condition},{(desktop ? "desktop" : "headset")},{Number(expected)},{Number(selected)},{seed},{activations},{errors},{start:F3},{end:F3},{end-start:F3},{result},{tracked:F3},{overlap:F3},{outside:F3},{fraction},{moves},{Number(peakZoom)},{coreDiameter},{Csv(participant)}"));
+                $"{id},{task},{Csv(target)},{condition},{(desktop ? "desktop" : "headset")},{Number(expected)},{Number(selected)},{seed},{activations},{errors},{start:F3},{end:F3},{end-start:F3},{result},{tracked:F3},{overlap:F3},{outside:F3},{fraction},{moves},{Number(peakZoom)},{coreDiameter},{Csv(participant)},{coreOverlap:F3},{coreFraction},{magnifierView},{magnifierOpens}"));
             trials?.Flush();
             gaze?.Flush();
         });

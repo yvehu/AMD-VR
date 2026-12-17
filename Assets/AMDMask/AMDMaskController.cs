@@ -132,7 +132,7 @@ public sealed class AMDMaskController : MonoBehaviour
 
     int sentSeed = int.MinValue;
     float sentIrregularity = -1f;
-    Vector4 shapeAmplitudes;
+    Vector4 shapeAmplitudes, shapePhases;
 
     void OnEnable()
     {
@@ -306,6 +306,36 @@ public sealed class AMDMaskController : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// Largest radius (deg) the irregular core can reach: core radius x (1 + shape amplitudes).
+    /// Used for the core-only occlusion measure.
+    /// </summary>
+    internal float CoreRadiusDeg
+    {
+        get
+        {
+            UpdateShape();
+            float shapeExpansion = shapeAmplitudes.x + shapeAmplitudes.y + shapeAmplitudes.z + shapeAmplitudes.w;
+            return scotomaDiameter * .5f * (1f + shapeExpansion);
+        }
+    }
+
+    /// <summary>
+    /// Padding (deg) outside the irregular outline that aids must clear: the wider of the soft edge and the
+    /// distortion ring, plus 1.5 deg for gaze error (#20). Applied along each direction of the real outline,
+    /// so a window below the blind spot sits just under its lowest point, not at its widest radius.
+    /// </summary>
+    internal float HardPadDeg => Mathf.Max(edge, warpWidth) + 1.5f;
+
+    /// <summary>The irregular outline, exactly as the shader draws it: base radius, amplitudes, phases.</summary>
+    internal void GetOutline(out float baseRadiusDeg, out Vector4 amplitudes, out Vector4 phases)
+    {
+        UpdateShape();
+        baseRadiusDeg = scotomaDiameter * .5f;
+        amplitudes = shapeAmplitudes;
+        phases = shapePhases;
+    }
+
     internal Matrix4x4 GetViewToGuide(Matrix4x4 view) => GetViewToBoard(unmaskedGuide, view);
 
     internal Matrix4x4 GetViewToTaskStatus(Matrix4x4 view) => GetViewToBoard(taskStatusBoard, view);
@@ -434,7 +464,8 @@ public sealed class AMDMaskController : MonoBehaviour
         // Same draw order as the original design: four amplitudes, then four phases.
         shapeAmplitudes = new Vector4(amp(), amp() * 0.7f, amp() * 0.5f, amp() * 0.35f);
         Shader.SetGlobalVector(ShapeA, shapeAmplitudes);
-        Shader.SetGlobalVector(ShapeP, new Vector4(phase(), phase(), phase(), phase()));
+        shapePhases = new Vector4(phase(), phase(), phase(), phase());
+        Shader.SetGlobalVector(ShapeP, shapePhases);
 
         sentSeed = shapeSeed;
         sentIrregularity = irregularity;
