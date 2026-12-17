@@ -459,20 +459,29 @@ public sealed class AMDMaskController : MonoBehaviour
         dist = eye != null ? eye.distortion : 1f;
     }
 
+    bool deriveBlur;
+    public void SetScotomaDiameter(float degrees)
+    {
+        scotomaDiameter = Mathf.Max(0, degrees);
+        deriveBlur = true;
+        blurOuterRadius = scotomaDiameter * .5f + 5f;
+    }
+
     /// <summary>This eye's blind spots, rebuilt only when a setting that shapes them changes.</summary>
     EyeSpots Spots(bool left)
     {
         EyeSpots spots = left ? spotsL : spotsR;
         Resolve(left, out bool on, out BlindSpotPattern pattern, out float size, out int seed, out float irr, out float dist);
         if (!on) size = 0f;
+        float blur = deriveBlur ? size * .5f + 5f : blurOuterRadius;
         if (spots.valid && spots.pattern == pattern && spots.seed == seed && Mathf.Approximately(spots.size, size)
             && Mathf.Approximately(spots.irregularity, irr) && Mathf.Approximately(spots.distortion, dist)
             && Mathf.Approximately(spots.edge, edge) && Mathf.Approximately(spots.warpWidth, warpWidth)
-            && Mathf.Approximately(spots.warpAmplitude, warpAmplitude) && Mathf.Approximately(spots.blurOuter, blurOuterRadius))
+            && Mathf.Approximately(spots.warpAmplitude, warpAmplitude) && Mathf.Approximately(spots.blurOuter, blur))
             return spots;
 
         spots.count = AMDBlindSpots.Generate(pattern, size, seed, irr, dist, edge, warpWidth, warpAmplitude,
-            blurOuterRadius, spots.blobs);
+            blur, spots.blobs);
         for (int i = 0; i < AMDBlindSpots.MaxBlobs; i++)
         {
             AMDBlob b = i < spots.count ? spots.blobs[i] : default;
@@ -490,7 +499,7 @@ public sealed class AMDMaskController : MonoBehaviour
         spots.edge = edge;
         spots.warpWidth = warpWidth;
         spots.warpAmplitude = warpAmplitude;
-        spots.blurOuter = blurOuterRadius;
+        spots.blurOuter = blur;
         return spots;
     }
 

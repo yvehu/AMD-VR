@@ -11,6 +11,7 @@ Shader "AMD/GazeMask"
         [HideInInspector] _AMD_PreviewProjection ("Preview projection", Vector) = (1, 1, 0, 0)
         [HideInInspector] _AMD_PreviewMaskOverlay ("Preview mask overlay", Float) = 0
         [HideInInspector] _AMD_PreviewEye ("Preview eye", Float) = 0
+        [HideInInspector] _AMD_PreviewContour ("Operator contour", Float) = 0
         [HideInInspector] _AMD_PreviewRight ("Preview uses the right eye's mask", Float) = 0
     }
     SubShader
@@ -58,6 +59,7 @@ Shader "AMD/GazeMask"
             float _AMD_PreviewGazeOnly, _AMD_PreviewMaskOverlay;
             float4 _AMD_PreviewGazeTan, _AMD_PreviewProjection;
             float _AMD_PreviewEye; // 0 live render, 1 left preview, 2 right preview
+            float _AMD_PreviewContour;
 
             #define D2R 0.01745329
             static const float2 kDisc[12] = {
@@ -255,7 +257,7 @@ Shader "AMD/GazeMask"
                 }
 
                 // Desktop diagnostic only. Follow the same irregular contours as the mask.
-                if (preview && _AMD_PreviewEye > 2.5 && contour < 0.13)
+                if (preview && _AMD_PreviewEye > 2.5 && _AMD_PreviewContour > 0.5 && contour < 0.13)
                     return half4(1, 0.06, 0.04, 1);
 
                 if (preview && _AMD_PreviewMaskOverlay > 0.5)

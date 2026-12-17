@@ -24,7 +24,7 @@ internal sealed class AMDKitchenLayout
     };
     internal static readonly float[] CapHeights = { .035f, .024f, .017f, .012f, .009f, .006f };
     internal readonly AMDKitchenItem[] Pantry = new AMDKitchenItem[12];
-    internal readonly Transform Guide, Tray, Card;
+    internal readonly Transform Guide, Tray, Card, StandingMat;
     internal readonly TMP_Text DoseLabel;
     internal readonly AMDKitchenItem Bottle;
     internal readonly BoxCollider[] Answers = new BoxCollider[4];
@@ -46,6 +46,9 @@ internal sealed class AMDKitchenLayout
     }
 
     readonly Renderer[] trayRim = new Renderer[4];
+    readonly Renderer traySign;
+    readonly TMP_Text trayLabel;
+    Material litRim;
     internal readonly TMP_Text Prompt, Status, ZoomBadge;
     readonly TMP_Text readPrompt;
     internal readonly Transform Magnifier;
@@ -54,7 +57,7 @@ internal sealed class AMDKitchenLayout
     internal readonly TMP_Text Magnified;
     // The magnifier is sized in degrees and always sits this far from the head (#20), so it never shrinks.
     internal const float MagnifierDistance = 1f;
-    internal const float MagnifierWidthDeg = 26f, MagnifierHeightDeg = 13f;
+    internal const float MagnifierWidthDeg = 36f, MagnifierHeightDeg = 18f;
     static float Span(float degrees) => 2f * MagnifierDistance * Mathf.Tan(degrees * .5f * Mathf.Deg2Rad);
     const float MagnifierBorder = .014f, MagnifierBadgeStrip = .046f;
     internal static readonly Vector2 MagnifierImageSize = new(Span(MagnifierWidthDeg), Span(MagnifierHeightDeg));
@@ -93,7 +96,7 @@ internal sealed class AMDKitchenLayout
         foreach (float x in new[] { -1.23f, -.41f, .41f, 1.23f })
             Cube("Window mullion", new Vector3(x,2.23f,1.915f), new Vector3(.025f,.56f,.04f), dark);
         Cube("Window reveal", new Vector3(0,1.95f,1.90f), new Vector3(2.49f,.032f,.09f), oak);
-        Piece(PrimitiveType.Cylinder, "Standing mat", new Vector3(0,.005f,0), new Vector3(.8f,.005f,.8f), dark);
+        StandingMat = Piece(PrimitiveType.Cylinder, "Standing mat", new Vector3(0,.005f,0), new Vector3(.8f,.005f,.8f), dark);
         Piece(PrimitiveType.Cylinder, "Ceiling diffuser", new Vector3(0,2.65f,.3f), new Vector3(.41f,.025f,.41f), paper);
         Light lamp = new GameObject("Warm ceiling lamp").AddComponent<Light>();
         lamp.transform.SetParent(root, false);
@@ -133,7 +136,8 @@ internal sealed class AMDKitchenLayout
             trayRim[index * 2 + 1] = Cube("Tray short rim", new Vector3(side*.22f,.970f,1.40f),
                 new Vector3(.018f,.026f,.27f), dark).GetComponent<Renderer>();
         }
-        Text("Tray label", "DROP HERE", new Vector3(0,.955f,1.242f), .46f,.05f,.019f, Quaternion.identity);
+        traySign = Cube("Drop sign", new Vector3(0,.948f,1.242f), new Vector3(.46f,.052f,.008f),dark).GetComponent<Renderer>();
+        trayLabel = Text("Tray label", "DROP HERE", new Vector3(0,.948f,1.236f), .45f,.05f,.024f, Quaternion.identity,Color.white);
         AddCounterDetails();
         Text("Find station title", "PANTRY", new Vector3(0,1.90f,1.61f), 1.4f,.11f,.052f, Quaternion.identity);
         Prompt = Text("Current task", "", new Vector3(0,2.52f,1.89f),
@@ -356,26 +360,39 @@ internal sealed class AMDKitchenLayout
         Line("<b>Help</b>",left,-.18f,.2f,.026f);
         Line("<b>Visual</b>",description,-.18f,.26f,.024f);
         Icon(GuideSymbol.Speaker,sound-.038f,-.18f,.044f);
-        Line("<b>Sound</b>",sound,-.18f,.36f,.024f);
+        Line("<b>Speech aid</b>",sound,-.18f,.36f,.024f);
         Line("<b>Find</b>",label,-.241f,.15f,.022f);
         Icon(GuideSymbol.Corners,description-.04f,-.241f);
         Line("Corner markers",description,-.241f,.275f);
-        Line("Point at a package",sound,-.224f,.361f);
-        Line("to hear its name.",sound,-.257f,.361f);
+        Line("Look at a package.",sound,-.224f,.361f);
+        Line("X/A reads its name.",sound,-.257f,.361f);
         Line("<b>Read</b>",label,-.309f,.15f,.022f);
         Icon(GuideSymbol.Lens,description-.04f,-.309f);
         Line("Magnifier",description,-.309f,.275f);
-        Line("Hear the bottle label.",sound,-.309f,.361f);
+        Line("Look at bottle + X/A.",sound,-.309f,.361f);
 
         Rule(-.347f);
-        Line("Each round has visual help, sound help or no help.",left,-.381f,1.03f,.02f);
+        Line("Each round has a visual aid, a speech aid or no help.",left,-.381f,1.03f,.02f);
         Line("Visual help stays put, moves aside, or follows your gaze.",left,-.416f,1.03f,.02f);
     }
 
     internal void SetTrayReady(bool ready)
     {
+        if (ready && litRim == null)
+        {
+            litRim = new Material(paper) { color = Color.white };
+            litRim.EnableKeyword("_EMISSION");
+            litRim.SetColor("_EmissionColor",Color.white * 1.4f);
+        }
         foreach (Renderer rim in trayRim)
-            rim.sharedMaterial = ready ? paper : dark;
+            rim.sharedMaterial = ready ? litRim : dark;
+        traySign.sharedMaterial = ready ? litRim : dark;
+        trayLabel.color = ready ? Color.black : Color.white;
+    }
+
+    internal void ReleaseTrayMaterial()
+    {
+        if (litRim != null) Object.Destroy(litRim);
     }
 
     enum GuideSymbol { Package, Bottle, Grip, Trigger, Stick, Corners, Lens, Speaker }
