@@ -21,6 +21,7 @@ sealed class AMDComparePreview : EditorWindow
     static readonly int PreviewViewToGuide = Shader.PropertyToID("_AMD_PreviewViewToGuide");
     static readonly int PreviewViewToStatus = Shader.PropertyToID("_AMD_PreviewViewToStatus");
     static readonly int PreviewProjection = Shader.PropertyToID("_AMD_PreviewProjection");
+    static readonly int PreviewRight = Shader.PropertyToID("_AMD_PreviewRight");
 
     Camera recordingCamera;
     RenderTexture sceneImage;
@@ -126,7 +127,11 @@ sealed class AMDComparePreview : EditorWindow
             Shader.SetGlobalFloat(Mode, savedMode);
         }
 
-        controller.GetRecordingProjection(recordingCamera, out Vector4 gaze, out Vector4 projection);
+        // Show the eye chosen on the controller (Desktop Shows Right Eye): its gaze and its blind spot.
+        int eye = controller.desktopShowsRightEye ? 2 : 1;
+        controller.GetRecordingProjection(recordingCamera, out Vector4 gaze, out Vector4 projection, eye);
+        foreach (var material in new[] { gazeMaterial, maskMaterial, simulationMaterial })
+            material.SetFloat(PreviewRight, eye == 2 ? 1f : 0f);
         Matrix4x4 viewToGuide = controller.GetViewToGuide(recordingCamera.worldToCameraMatrix);
         gazeInImage = new Vector2((gaze.x * projection.x - projection.z + 1f) * .5f,
             (gaze.y * projection.y - projection.w + 1f) * .5f);

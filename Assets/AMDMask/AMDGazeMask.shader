@@ -11,6 +11,7 @@ Shader "AMD/GazeMask"
         [HideInInspector] _AMD_PreviewProjection ("Preview projection", Vector) = (1, 1, 0, 0)
         [HideInInspector] _AMD_PreviewMaskOverlay ("Preview mask overlay", Float) = 0
         [HideInInspector] _AMD_PreviewEye ("Preview eye", Float) = 0
+        [HideInInspector] _AMD_PreviewRight ("Preview uses the right eye's mask", Float) = 0
     }
     SubShader
     {
@@ -28,11 +29,18 @@ Shader "AMD/GazeMask"
             // Set every frame by AMDMaskController. All sizes in degrees.
             float4 _AMD_GazeTanL, _AMD_GazeTanR;  // xy = fixation in each eye's tangent space
             float4 _AMD_ProjL, _AMD_ProjR;        // each eye's projection (m00, m11, m02, m12)
-            float4 _AMD_ShapeA, _AMD_ShapeP;      // irregular outline: harmonic amplitudes / phases
+            // Per eye (L/R): irregular outline (harmonic amplitudes / phases), base radius, blur reach,
+            // and whether the eye has a blind spot at all (0 = healthy eye, image passes through).
+            float4 _AMD_ShapeAL, _AMD_ShapeAR, _AMD_ShapePL, _AMD_ShapePR;
+            float _AMD_RadiusDegL, _AMD_RadiusDegR;
+            float _AMD_BlurOuterDegL, _AMD_BlurOuterDegR;
+            float _AMD_EyeEnabledL, _AMD_EyeEnabledR;
+            float _AMD_MonoRight;                 // ordinary (non-stereo) camera shows the right eye's mask
+            float _AMD_PreviewRight;              // desktop preview shows the right eye's mask
             float _AMD_Mode;                      // 0 off, 1 v1 mask, 2 NEI-style
-            float _AMD_RadiusDeg, _AMD_EdgeDeg, _AMD_GreyMix;
+            float _AMD_EdgeDeg, _AMD_GreyMix;
             float _AMD_WarpWidthDeg, _AMD_WarpAmpDeg, _AMD_WarpWaveDeg;
-            float _AMD_BlurOuterDeg, _AMD_BlurPeakDeg, _AMD_Border;
+            float _AMD_BlurPeakDeg, _AMD_Border;
             float _AMD_FlipY, _AMD_ShowGaze;
             float _AMD_EyeComparison; // 0 off, 1 left dot, 2 right dot
             float _AMD_StereoEnabled;
@@ -65,10 +73,11 @@ Shader "AMD/GazeMask"
             {
                 return SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, TanToUV(t, P)).rgb;
             }
-            float Radius(float th)   // scotoma radius (deg) in direction th: irregular, fixed per session
+            // Scotoma radius (deg) in direction th for one eye: irregular, fixed per session.
+            float Radius(float th, float baseRadius, float4 shapeA, float4 shapeP)
             {
-                return _AMD_RadiusDeg * (1 + _AMD_ShapeA.x * sin(2 * th + _AMD_ShapeP.x) + _AMD_ShapeA.y * sin(3 * th + _AMD_ShapeP.y)
-                                           + _AMD_ShapeA.z * sin(4 * th + _AMD_ShapeP.z) + _AMD_ShapeA.w * sin(5 * th + _AMD_ShapeP.w));
+                return baseRadius * (1 + shapeA.x * sin(2 * th + shapeP.x) + shapeA.y * sin(3 * th + shapeP.y)
+                                       + shapeA.z * sin(4 * th + shapeP.z) + shapeA.w * sin(5 * th + shapeP.w));
             }
             float3 Blur(float2 t, float radDeg, float4 P)   // 13-tap disc blur
             {
@@ -77,13 +86,13 @@ Shader "AMD/GazeMask"
                 [unroll] for (int i = 0; i < 12; i++) s += Tap(t + kDisc[i] * r, P);
                 return s / 13;
             }
-            float3 SurroundFill(float2 g, float th, float4 P)   // colour from OUTSIDE the patch only
+            float3 SurroundFill(float2 g, float th, float4 P, float baseRadius, float4 shapeA, float4 shapeP)   // colour from OUTSIDE the patch only
             {
                 float3 sum = 0; float wsum = 0; float o = 0.75 * D2R;
                 [unroll] for (int i = 0; i < 12; i++)
                 {
                     float a = i * (6.2831853 / 12);
-                    float2 p = g + float2(cos(a), sin(a)) * (Radius(a) + _AMD_EdgeDeg + 1.5) * D2R;
+                    float2 p = g + float2(cos(a), sin(a)) * (Radius(a, baseRadius, shapeA, shapeP) + _AMD_EdgeDeg + 1.5) * D2R;
                     float3 c = (Tap(p + float2(o, 0), P) + Tap(p - float2(o, 0), P)
                               + Tap(p + float2(0, o), P) + Tap(p - float2(0, o), P)) * 0.25;
                     float da = atan2(sin(th - a), cos(th - a));
@@ -126,6 +135,16 @@ Shader "AMD/GazeMask"
                     leftEye = dot(_WorldSpaceCameraPos - eyeMidpoint, eyeSeparation) <= 0;
                 }
                 #endif
+                // Which eye's blind spot to draw: the eye being rendered; for the desktop preview or an
+                // ordinary (non-stereo) camera, the eye chosen on the desktop.
+                bool maskLeft = preview ? _AMD_PreviewRight < 0.5
+                              : (_AMD_StereoEnabled > 0.5 ? leftEye : _AMD_MonoRight < 0.5);
+                float baseRadius = maskLeft ? _AMD_RadiusDegL : _AMD_RadiusDegR;
+                float4 shapeA = maskLeft ? _AMD_ShapeAL : _AMD_ShapeAR;
+                float4 shapeP = maskLeft ? _AMD_ShapePL : _AMD_ShapePR;
+                float blurOuter = maskLeft ? _AMD_BlurOuterDegL : _AMD_BlurOuterDegR;
+                bool eyeMasked = (maskLeft ? _AMD_EyeEnabledL : _AMD_EyeEnabledR) > 0.5;
+
                 float4 P = preview ? _AMD_PreviewProjection : (leftEye ? _AMD_ProjL : _AMD_ProjR);
                 float2 g = preview ? _AMD_PreviewGazeTan.xy : (leftEye ? _AMD_GazeTanL.xy : _AMD_GazeTanR.xy);
                 float2 t = UVToTan(uv, P);
@@ -164,14 +183,18 @@ Shader "AMD/GazeMask"
                 if (preview && _AMD_PreviewGazeOnly > 0.5)
                     return ecc < 0.25 ? half4(1, 0, 0, 1) : half4(src, 1);
 
+                // Healthy eye: no blind spot, no blur, no distortion.
+                if (!eyeMasked)
+                    return half4(src, 1);
+
 
                 // Desktop diagnostic only. Follow the same irregular contour as the mask.
-                if (preview && _AMD_PreviewEye > 2.5 && abs(ecc - Radius(th)) < 0.13)
+                if (preview && _AMD_PreviewEye > 2.5 && abs(ecc - Radius(th, baseRadius, shapeA, shapeP)) < 0.13)
                     return half4(1, 0.06, 0.04, 1);
 
                 if (preview && _AMD_PreviewMaskOverlay > 0.5)
                 {
-                    float radius = _AMD_Mode > 1.5 ? _AMD_RadiusDeg : Radius(th);
+                    float radius = _AMD_Mode > 1.5 ? baseRadius : Radius(th, baseRadius, shapeA, shapeP);
                     float opacity = 1 - smoothstep(radius - _AMD_EdgeDeg * 0.5,
                         radius + _AMD_EdgeDeg * 0.5, ecc);
                     float3 overlay = lerp(src, float3(0.42, 0.42, 0.42), opacity * 0.65);
@@ -182,12 +205,12 @@ Shader "AMD/GazeMask"
                 if (_AMD_Mode > 1.5)   // NEI-style: whole-frame blur + opaque grey disc
                 {
                     float3 c = Blur(t, _AMD_BlurPeakDeg, P);
-                    float a = 1 - smoothstep(_AMD_RadiusDeg - _AMD_EdgeDeg * 0.5, _AMD_RadiusDeg + _AMD_EdgeDeg * 0.5, ecc);
+                    float a = 1 - smoothstep(baseRadius - _AMD_EdgeDeg * 0.5, baseRadius + _AMD_EdgeDeg * 0.5, ecc);
                     return half4(lerp(c, float3(0.45, 0.45, 0.45), a), 1);
                 }
 
-                float r = Radius(th);
-                if (ecc > max(_AMD_BlurOuterDeg, r + _AMD_WarpWidthDeg)) return half4(src, 1);   // periphery untouched
+                float r = Radius(th, baseRadius, shapeA, shapeP);
+                if (ecc > max(blurOuter, r + _AMD_WarpWidthDeg)) return half4(src, 1);   // periphery untouched
 
                 // 1. distortion ring: static sine warp, strongest at the edge, none inside the patch
                 float wW = (ecc >= r - _AMD_EdgeDeg) ? saturate(1 - (ecc - r) / _AMD_WarpWidthDeg) : 0;
@@ -195,15 +218,15 @@ Shader "AMD/GazeMask"
                 float kW = 6.2831853 / _AMD_WarpWaveDeg;
                 float2 warp = _AMD_WarpAmpDeg * D2R * wW * float2(sin(kW * dDeg.y), sin(kW * dDeg.x));
 
-                // 2. blur ring: strongest at the edge, gone by _AMD_BlurOuterDeg
-                float wB = saturate(1 - (ecc - r) / max(_AMD_BlurOuterDeg - r, 0.01));
+                // 2. blur ring: strongest at the edge, gone by this eye's blur reach
+                float wB = saturate(1 - (ecc - r) / max(blurOuter - r, 0.01));
                 float3 col = Blur(t + warp, wB * _AMD_BlurPeakDeg, P);
 
                 // 3. scotoma: surround colour + grey tint, soft edge
                 float a = 1 - smoothstep(r - _AMD_EdgeDeg * 0.5, r + _AMD_EdgeDeg * 0.5, ecc);
                 if (a > 0)
                 {
-                    float3 fill = lerp(SurroundFill(g, th, P), float3(0.5, 0.5, 0.5), _AMD_GreyMix);
+                    float3 fill = lerp(SurroundFill(g, th, P, baseRadius, shapeA, shapeP), float3(0.5, 0.5, 0.5), _AMD_GreyMix);
                     col = lerp(col, fill, a);
                 }
 

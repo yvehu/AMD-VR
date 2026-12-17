@@ -8,6 +8,18 @@ using UnityEngine.XR;
 public enum MaskMode { Off = 0, V1 = 1, NEIStyle = 2 }
 public enum LockTo { Gaze, Head }
 public enum EyeComparison { Off, LeftDotRightMask, RightDotLeftMask, BilateralRecording }
+public enum EyeSettings { Same, Different }
+
+/// <summary>One eye's blind spot. Diameter 0 (or not enabled) = a healthy eye: its image passes through.</summary>
+[System.Serializable]
+public sealed class EyeMask
+{
+    public bool enabled = true;
+    [Min(0f)] public float diameter = 10f;
+    [Tooltip("Same seed = same shape.")]
+    public int seed = 1;
+    [Range(0, 0.3f)] public float irregularity = 0.15f;
+}
 
 /// <summary>
 /// Sends the AMD mask shader everything it needs, every frame: where each eye is looking
@@ -45,6 +57,15 @@ public sealed class AMDMaskController : MonoBehaviour
     [Range(0, 0.3f)] public float irregularity = 0.15f;
     [Tooltip("Same seed = same shape, so the shape stays fixed for a session.")]
     public int shapeSeed = 1;
+
+    [Header("Per-eye blind spots")]
+    [Tooltip("Same: both eyes use Scotoma Diameter, Shape Seed and Irregularity above. " +
+             "Different: each eye uses its own settings below (diameter 0 = healthy eye).")]
+    public EyeSettings eyes = EyeSettings.Same;
+    public EyeMask leftEye = new EyeMask();
+    public EyeMask rightEye = new EyeMask { seed = 2 };
+    [Tooltip("Which eye an ordinary (non-headset) camera and the desktop preview show.")]
+    public bool desktopShowsRightEye;
 
     [Header("Aid: scotoma-border outline")]
     [Range(0, 1)] public float border = 0f;   // 0 = off, ~0.4 = faint
@@ -91,16 +112,23 @@ public sealed class AMDMaskController : MonoBehaviour
     static readonly int GazeTanR = Shader.PropertyToID("_AMD_GazeTanR");
     static readonly int ProjL = Shader.PropertyToID("_AMD_ProjL");
     static readonly int ProjR = Shader.PropertyToID("_AMD_ProjR");
-    static readonly int ShapeA = Shader.PropertyToID("_AMD_ShapeA");
-    static readonly int ShapeP = Shader.PropertyToID("_AMD_ShapeP");
+    static readonly int ShapeAL = Shader.PropertyToID("_AMD_ShapeAL");
+    static readonly int ShapeAR = Shader.PropertyToID("_AMD_ShapeAR");
+    static readonly int ShapePL = Shader.PropertyToID("_AMD_ShapePL");
+    static readonly int ShapePR = Shader.PropertyToID("_AMD_ShapePR");
+    static readonly int RadiusDegL = Shader.PropertyToID("_AMD_RadiusDegL");
+    static readonly int RadiusDegR = Shader.PropertyToID("_AMD_RadiusDegR");
+    static readonly int BlurOuterDegL = Shader.PropertyToID("_AMD_BlurOuterDegL");
+    static readonly int BlurOuterDegR = Shader.PropertyToID("_AMD_BlurOuterDegR");
+    static readonly int EyeEnabledL = Shader.PropertyToID("_AMD_EyeEnabledL");
+    static readonly int EyeEnabledR = Shader.PropertyToID("_AMD_EyeEnabledR");
+    static readonly int MonoRight = Shader.PropertyToID("_AMD_MonoRight");
     static readonly int Mode = Shader.PropertyToID("_AMD_Mode");
-    static readonly int RadiusDeg = Shader.PropertyToID("_AMD_RadiusDeg");
     static readonly int EdgeDeg = Shader.PropertyToID("_AMD_EdgeDeg");
     static readonly int GreyMix = Shader.PropertyToID("_AMD_GreyMix");
     static readonly int WarpWidthDeg = Shader.PropertyToID("_AMD_WarpWidthDeg");
     static readonly int WarpAmpDeg = Shader.PropertyToID("_AMD_WarpAmpDeg");
     static readonly int WarpWaveDeg = Shader.PropertyToID("_AMD_WarpWaveDeg");
-    static readonly int BlurOuterDeg = Shader.PropertyToID("_AMD_BlurOuterDeg");
     static readonly int BlurPeakDeg = Shader.PropertyToID("_AMD_BlurPeakDeg");
     static readonly int Border = Shader.PropertyToID("_AMD_Border");
     static readonly int FlipY = Shader.PropertyToID("_AMD_FlipY");
@@ -130,9 +158,15 @@ public sealed class AMDMaskController : MonoBehaviour
     Vector3 leftDirInHead = Vector3.forward, rightDirInHead = Vector3.forward;  // per-eye
     Vector3 fixationInHead = new Vector3(0, 0, 2f);                             // combined fallback
 
-    int sentSeed = int.MinValue;
-    float sentIrregularity = -1f;
-    Vector4 shapeAmplitudes, shapePhases;
+    // Each eye's irregular outline, recomputed only when that eye's seed or irregularity changes.
+    struct Shape
+    {
+        public bool valid;
+        public int seed;
+        public float irregularity;
+        public Vector4 amplitudes, phases;
+    }
+    Shape shapeL, shapeR;
 
     void OnEnable()
     {
@@ -209,7 +243,12 @@ public sealed class AMDMaskController : MonoBehaviour
         SetComparisonMirror(comparingEyes);
 #endif
 
-        UpdateShape();
+        if (eyes == EyeSettings.Same)
+        {
+            // "Same": Scotoma Diameter sets both eyes (shown in each eye's settings too).
+            if (leftEye != null) leftEye.diameter = scotomaDiameter;
+            if (rightEye != null) rightEye.diameter = scotomaDiameter;
+        }
         UpdateGaze();
 
         Transform head = xrCamera.transform;
@@ -260,27 +299,39 @@ public sealed class AMDMaskController : MonoBehaviour
         Shader.SetGlobalFloat(Mode, (float)mode);
         Shader.SetGlobalFloat(Comparison, (float)comparison);
         Shader.SetGlobalFloat(StereoEnabled, xrCamera.stereoEnabled ? 1f : 0f);
-        Shader.SetGlobalFloat(RadiusDeg, scotomaDiameter / 2f);
+        SendEye(true, RadiusDegL, ShapeAL, ShapePL, BlurOuterDegL, EyeEnabledL);
+        SendEye(false, RadiusDegR, ShapeAR, ShapePR, BlurOuterDegR, EyeEnabledR);
+        Shader.SetGlobalFloat(MonoRight, desktopShowsRightEye ? 1f : 0f);
         Shader.SetGlobalFloat(EdgeDeg, edge);
         Shader.SetGlobalFloat(GreyMix, greyMix);
         Shader.SetGlobalFloat(WarpWidthDeg, warpWidth);
         Shader.SetGlobalFloat(WarpAmpDeg, warpAmplitude);
         Shader.SetGlobalFloat(WarpWaveDeg, warpWavelength);
-        Shader.SetGlobalFloat(BlurOuterDeg, blurOuterRadius);
         Shader.SetGlobalFloat(BlurPeakDeg, blurPeak);
         Shader.SetGlobalFloat(Border, border);
         Shader.SetGlobalFloat(FlipY, flipY ? 1f : 0f);
         Shader.SetGlobalFloat(ShowGaze, showGazeCross && !bilateralRecording ? 1f : 0f);
     }
 
+    /// <summary>Like the per-eye version, with the larger of the two eyes' obscured radii.</summary>
     internal bool TryGetAidView(out Ray left, out Ray right, out float obscuredRadius)
     {
+        bool ok = TryGetAidView(out left, out right, out float obscuredLeft, out float obscuredRight);
+        obscuredRadius = Mathf.Max(obscuredLeft, obscuredRight);
+        return ok;
+    }
+
+    /// <summary>
+    /// Each eye's gaze ray and the radius (deg) around it that its mask can affect (core, edge,
+    /// distortion and blur). A healthy eye's radius is 0.
+    /// </summary>
+    internal bool TryGetAidView(out Ray left, out Ray right, out float obscuredLeft, out float obscuredRight)
+    {
         left = right = default;
-        obscuredRadius = 0f;
+        obscuredLeft = obscuredRight = 0f;
         if (xrCamera == null)
             return false;
 
-        UpdateShape();
         UpdateGaze();
         Transform head = xrCamera.transform;
         Vector3 fixation = head.TransformPoint(fixationInHead);
@@ -300,24 +351,40 @@ public sealed class AMDMaskController : MonoBehaviour
             left = new Ray(leftOrigin, perEyeActive ? head.TransformDirection(leftDirInHead) : fixation - leftOrigin);
             right = new Ray(rightOrigin, perEyeActive ? head.TransformDirection(rightDirInHead) : fixation - rightOrigin);
         }
-        float shapeExpansion = shapeAmplitudes.x + shapeAmplitudes.y + shapeAmplitudes.z + shapeAmplitudes.w;
-        float core = scotomaDiameter * .5f * (1f + shapeExpansion);
-        obscuredRadius = Mathf.Max(blurOuterRadius, core + Mathf.Max(edge, warpWidth));
+        obscuredLeft = ObscuredRadius(true);
+        obscuredRight = ObscuredRadius(false);
         return true;
     }
 
+    float ObscuredRadius(bool left)
+        => EyeHasMask(left) ? Mathf.Max(blurOuterRadius, CoreRadiusFor(left) + Mathf.Max(edge, warpWidth)) : 0f;
+
+    /// <summary>False for a healthy eye (Different eyes with diameter 0 or the eye switched off).</summary>
+    internal bool EyeHasMask(bool left)
+    {
+        Resolve(left, out bool on, out _, out _, out _);
+        return on;
+    }
+
     /// <summary>
-    /// Largest radius (deg) the irregular core can reach: core radius x (1 + shape amplitudes).
+    /// Largest radius (deg) this eye's irregular core can reach: core radius x (1 + shape amplitudes); 0 if healthy.
     /// Used for the core-only occlusion measure.
     /// </summary>
-    internal float CoreRadiusDeg
+    internal float CoreRadiusFor(bool left)
     {
-        get
-        {
-            UpdateShape();
-            float shapeExpansion = shapeAmplitudes.x + shapeAmplitudes.y + shapeAmplitudes.z + shapeAmplitudes.w;
-            return scotomaDiameter * .5f * (1f + shapeExpansion);
-        }
+        if (!GetOutline(left, out float baseRadius, out Vector4 a, out _))
+            return 0f;
+        return baseRadius * (1f + a.x + a.y + a.z + a.w);
+    }
+
+    /// <summary>The larger of the two eyes' core radii.</summary>
+    internal float CoreRadiusDeg => Mathf.Max(CoreRadiusFor(true), CoreRadiusFor(false));
+
+    /// <summary>This eye's blind-spot diameter in degrees (0 = healthy), for logging.</summary>
+    internal float DiameterFor(bool left)
+    {
+        Resolve(left, out bool on, out float diameter, out _, out _);
+        return on ? diameter : 0f;
     }
 
     /// <summary>
@@ -327,13 +394,50 @@ public sealed class AMDMaskController : MonoBehaviour
     /// </summary>
     internal float HardPadDeg => Mathf.Max(edge, warpWidth) + 1.5f;
 
-    /// <summary>The irregular outline, exactly as the shader draws it: base radius, amplitudes, phases.</summary>
-    internal void GetOutline(out float baseRadiusDeg, out Vector4 amplitudes, out Vector4 phases)
+    /// <summary>
+    /// One eye's irregular outline, exactly as the shader draws it: base radius, amplitudes, phases.
+    /// Returns false for a healthy eye.
+    /// </summary>
+    internal bool GetOutline(bool left, out float baseRadiusDeg, out Vector4 amplitudes, out Vector4 phases)
     {
-        UpdateShape();
-        baseRadiusDeg = scotomaDiameter * .5f;
-        amplitudes = shapeAmplitudes;
-        phases = shapePhases;
+        Resolve(left, out bool on, out float diameter, out int seed, out float irr);
+        ref Shape shape = ref (left ? ref shapeL : ref shapeR);
+        UpdateShape(ref shape, seed, irr);
+        baseRadiusDeg = on ? diameter * .5f : 0f;
+        amplitudes = shape.amplitudes;
+        phases = shape.phases;
+        return on;
+    }
+
+    /// <summary>
+    /// This eye's settings. Same: Scotoma Diameter / Shape Seed / Irregularity for both eyes.
+    /// Different: the eye's own EyeMask.
+    /// </summary>
+    void Resolve(bool left, out bool on, out float diameter, out int seed, out float irr)
+    {
+        if (eyes == EyeSettings.Same)
+        {
+            on = scotomaDiameter > 0f;
+            diameter = scotomaDiameter;
+            seed = shapeSeed;
+            irr = irregularity;
+            return;
+        }
+        EyeMask eye = left ? leftEye : rightEye;
+        on = eye != null && eye.enabled && eye.diameter > 0f;
+        diameter = eye != null ? eye.diameter : 0f;
+        seed = eye != null ? eye.seed : 1;
+        irr = eye != null ? eye.irregularity : 0f;
+    }
+
+    void SendEye(bool left, int radiusId, int shapeAId, int shapePId, int blurOuterId, int enabledId)
+    {
+        bool on = GetOutline(left, out float baseRadius, out Vector4 amplitudes, out Vector4 phases);
+        Shader.SetGlobalFloat(enabledId, on ? 1f : 0f);
+        Shader.SetGlobalFloat(radiusId, baseRadius);
+        Shader.SetGlobalVector(shapeAId, amplitudes);
+        Shader.SetGlobalVector(shapePId, phases);
+        Shader.SetGlobalFloat(blurOuterId, blurOuterRadius);
     }
 
     internal Matrix4x4 GetViewToGuide(Matrix4x4 view) => GetViewToBoard(unmaskedGuide, view);
@@ -358,12 +462,14 @@ public sealed class AMDMaskController : MonoBehaviour
     }
 
 #endif
-    internal void GetRecordingProjection(Camera camera, out Vector4 gazeTan, out Vector4 projection)
+    /// <param name="eye">0 = both eyes' average gaze, 1 = left eye's gaze, 2 = right eye's gaze.</param>
+    internal void GetRecordingProjection(Camera camera, out Vector4 gazeTan, out Vector4 projection, int eye = 0)
     {
         Transform head = xrCamera.transform;
         Matrix4x4 view = camera.worldToCameraMatrix;
+        Vector3 dirInHead = eye == 1 ? leftDirInHead : eye == 2 ? rightDirInHead : (leftDirInHead + rightDirInHead).normalized;
         Vector3 gazeInView = perEyeActive
-            ? view.MultiplyVector(head.TransformDirection((leftDirInHead + rightDirInHead).normalized))
+            ? view.MultiplyVector(head.TransformDirection(dirInHead))
             : view.MultiplyPoint(head.TransformPoint(fixationInHead));
         float depth = Mathf.Max(-gazeInView.z, 1e-3f);
         gazeTan = new Vector4(gazeInView.x / depth, gazeInView.y / depth, 0f, 0f);
@@ -450,25 +556,23 @@ public sealed class AMDMaskController : MonoBehaviour
 
     /// <summary>
     /// The irregular outline: a circle plus 2, 3, 4 and 5 bumps, with strengths and rotations
-    /// drawn from shapeSeed. Recomputed only when the seed or irregularity changes.
+    /// drawn from the seed. Recomputed only when the seed or irregularity changes.
     /// </summary>
-    void UpdateShape()
+    static void UpdateShape(ref Shape shape, int seed, float irr)
     {
-        if (shapeSeed == sentSeed && Mathf.Approximately(irregularity, sentIrregularity))
+        if (shape.valid && shape.seed == seed && Mathf.Approximately(shape.irregularity, irr))
             return;
 
-        var rng = new System.Random(shapeSeed);
-        System.Func<float> amp = () => (float)rng.NextDouble() * irregularity;
-        System.Func<float> phase = () => (float)(rng.NextDouble() * 2 * Mathf.PI);
+        var rng = new System.Random(seed);
+        float Amp() => (float)rng.NextDouble() * irr;
+        float Phase() => (float)(rng.NextDouble() * 2 * Mathf.PI);
 
         // Same draw order as the original design: four amplitudes, then four phases.
-        shapeAmplitudes = new Vector4(amp(), amp() * 0.7f, amp() * 0.5f, amp() * 0.35f);
-        Shader.SetGlobalVector(ShapeA, shapeAmplitudes);
-        shapePhases = new Vector4(phase(), phase(), phase(), phase());
-        Shader.SetGlobalVector(ShapeP, shapePhases);
-
-        sentSeed = shapeSeed;
-        sentIrregularity = irregularity;
+        shape.amplitudes = new Vector4(Amp(), Amp() * 0.7f, Amp() * 0.5f, Amp() * 0.35f);
+        shape.phases = new Vector4(Phase(), Phase(), Phase(), Phase());
+        shape.seed = seed;
+        shape.irregularity = irr;
+        shape.valid = true;
     }
 
     /// <summary>

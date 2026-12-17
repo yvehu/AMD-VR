@@ -7,55 +7,79 @@ internal readonly struct AMDKitchenAidView
     internal const int SlotCount = 4;
     internal static readonly string[] SlotNames = { "below", "right", "left", "above" };
 
+    /// <summary>One eye's blind spot, as the shader draws it for that eye. A healthy eye has none.</summary>
+    readonly struct Eye
+    {
+        internal readonly bool masked;
+        internal readonly float obscured, core, baseRadius;
+        internal readonly Vector4 a, p;
+
+        internal Eye(AMDMaskController mask, bool left, float obscured)
+        {
+            masked = mask.GetOutline(left, out baseRadius, out a, out p);
+            this.obscured = obscured;
+            core = mask.CoreRadiusFor(left);
+        }
+
+        /// <summary>Core radius (deg) in direction th of the eye's view (0 = right, pi/2 = up).</summary>
+        internal float Outline(float th)
+            => baseRadius * (1f + a.x * Mathf.Sin(2f*th + p.x) + a.y * Mathf.Sin(3f*th + p.y)
+                                + a.z * Mathf.Sin(4f*th + p.z) + a.w * Mathf.Sin(5f*th + p.w));
+
+        /// <summary>Largest radius of the core in any direction (used when a direction can't be measured).</summary>
+        internal float Widest => baseRadius * (1f + a.x + a.y + a.z + a.w);
+
+        /// <summary>
+        /// How far (deg) the padded outline reaches in a view direction (x right, y up): the largest
+        /// (outline + padding) x cos(angle to that direction). For "below" this is the lowest point of the blind spot.
+        /// </summary>
+        internal float Reach(Vector2 direction, float padding)
+        {
+            float best = 0f;
+            for (int i = 0; i < 180; i++)
+            {
+                float th = i * (2f * Mathf.PI / 180f);
+                float along = Mathf.Cos(th) * direction.x + Mathf.Sin(th) * direction.y;
+                if (along > 0f) best = Mathf.Max(best, (Outline(th) + padding) * along);
+            }
+            return best;
+        }
+    }
+
     readonly Camera camera;
     readonly Ray left, right;
-    readonly float radius, coreRadius, pad, baseRadius;
-    readonly Vector4 amplitudes, phases;
+    readonly Eye eyeL, eyeR;
+    readonly float pad;
 
-    AMDKitchenAidView(Camera camera, Ray left, Ray right, float radius, float coreRadius, float pad,
-        float baseRadius, Vector4 amplitudes, Vector4 phases)
+    AMDKitchenAidView(Camera camera, Ray left, Ray right, Eye eyeL, Eye eyeR, float pad)
     {
         this.camera = camera;
         this.left = left;
         this.right = right;
-        this.radius = radius;
-        this.coreRadius = coreRadius;
+        this.eyeL = eyeL;
+        this.eyeR = eyeR;
         this.pad = pad;
-        this.baseRadius = baseRadius;
-        this.amplitudes = amplitudes;
-        this.phases = phases;
     }
 
     internal static bool TryCreate(AMDMaskController mask, out AMDKitchenAidView view)
     {
         view = default;
-        if (!mask.TryGetAidView(out Ray left, out Ray right, out float radius))
+        if (!mask.TryGetAidView(out Ray left, out Ray right, out float obscuredLeft, out float obscuredRight))
             return false;
-        mask.GetOutline(out float baseRadius, out Vector4 amplitudes, out Vector4 phases);
-        view = new AMDKitchenAidView(mask.xrCamera, left, right, radius, mask.CoreRadiusDeg, mask.HardPadDeg,
-            baseRadius, amplitudes, phases);
+        view = new AMDKitchenAidView(mask.xrCamera, left, right,
+            new Eye(mask, true, obscuredLeft), new Eye(mask, false, obscuredRight), mask.HardPadDeg);
         return true;
     }
 
-    /// <summary>Scotoma core radius (deg) in direction th of the eye's view (0 = right, pi/2 = up), as the shader draws it.</summary>
-    float Outline(float th)
-        => baseRadius * (1f + amplitudes.x * Mathf.Sin(2f*th + phases.x) + amplitudes.y * Mathf.Sin(3f*th + phases.y)
-                            + amplitudes.z * Mathf.Sin(4f*th + phases.z) + amplitudes.w * Mathf.Sin(5f*th + phases.w));
-
     /// <summary>
-    /// How far (deg) the padded outline reaches in a view direction (x right, y up): the largest
-    /// (outline + padding) x cos(angle to that direction). For "below" this is the lowest point of the blind spot.
+    /// How far (deg) an aid must sit from gaze in a view direction to clear every eye that has a blind spot.
+    /// With two healthy eyes only the padding is kept.
     /// </summary>
     float Reach(Vector2 direction, float padding)
     {
-        float best = 0f;
-        for (int i = 0; i < 180; i++)
-        {
-            float th = i * (2f * Mathf.PI / 180f);
-            float along = Mathf.Cos(th) * direction.x + Mathf.Sin(th) * direction.y;
-            if (along > 0f) best = Mathf.Max(best, (Outline(th) + padding) * along);
-        }
-        return best;
+        if (!eyeL.masked && !eyeR.masked) return padding;
+        return Mathf.Max(eyeL.masked ? eyeL.Reach(direction, padding) : 0f,
+                         eyeR.masked ? eyeR.Reach(direction, padding) : 0f);
     }
 
     /// <summary>Combined line of sight from the middle of the head.</summary>
@@ -69,7 +93,8 @@ internal readonly struct AMDKitchenAidView
     {
         Vector3 centre = (a+b)*.5f;
         float extent = Vector3.Distance(a,b)*.5f + thickness*.5f;
-        return SafeForEye(left, centre, extent, 0f, coreRadius) && SafeForEye(right, centre, extent, 0f, coreRadius);
+        return (!eyeL.masked || SafeForEye(left, centre, extent, 0f, eyeL.core))
+            && (!eyeR.masked || SafeForEye(right, centre, extent, 0f, eyeR.core));
     }
 
     /// <summary>Conservative overlap (full blur envelope). Kept for the existing occlusion_fraction.</summary>
@@ -154,9 +179,10 @@ internal readonly struct AMDKitchenAidView
 
     /// <summary>True if no point of the panel rectangle lies inside the outline (+ padding, deg) around either eye's gaze.</summary>
     bool ClearOfOutline(Pose pose, Vector2 size, float padding)
-        => ClearForEye(left, pose, size, padding) && ClearForEye(right, pose, size, padding);
+        => (!eyeL.masked || ClearForEye(left, eyeL, pose, size, padding))
+        && (!eyeR.masked || ClearForEye(right, eyeR, pose, size, padding));
 
-    bool ClearForEye(Ray gaze, Pose pose, Vector2 size, float padding)
+    bool ClearForEye(Ray gaze, Eye eye, Pose pose, Vector2 size, float padding)
     {
         Vector3 normal = pose.rotation * Vector3.forward;
         Vector3 ax = pose.rotation * Vector3.right, ay = pose.rotation * Vector3.up;
@@ -177,10 +203,10 @@ internal readonly struct AMDKitchenAidView
         for (int i = 0; i <= perSide; i++)
         {
             float u = (i / (float)perSide - .5f);
-            if (!PointClear(gaze, pose.position + ax * (u * size.x) + ay * (size.y * .5f), padding)) return false;
-            if (!PointClear(gaze, pose.position + ax * (u * size.x) - ay * (size.y * .5f), padding)) return false;
-            if (!PointClear(gaze, pose.position + ay * (u * size.y) + ax * (size.x * .5f), padding)) return false;
-            if (!PointClear(gaze, pose.position + ay * (u * size.y) - ax * (size.x * .5f), padding)) return false;
+            if (!PointClear(gaze, eye, pose.position + ax * (u * size.x) + ay * (size.y * .5f), padding)) return false;
+            if (!PointClear(gaze, eye, pose.position + ax * (u * size.x) - ay * (size.y * .5f), padding)) return false;
+            if (!PointClear(gaze, eye, pose.position + ay * (u * size.y) + ax * (size.x * .5f), padding)) return false;
+            if (!PointClear(gaze, eye, pose.position + ay * (u * size.y) - ax * (size.x * .5f), padding)) return false;
         }
         return true;
     }
@@ -189,19 +215,20 @@ internal readonly struct AMDKitchenAidView
     /// True if the point is outside the outline (+ padding) around this eye's gaze. The direction is
     /// measured in the eye's view the same way the shader does it (tangent-plane offset, x right, y up).
     /// </summary>
-    bool PointClear(Ray gaze, Vector3 point, float padding)
+    bool PointClear(Ray gaze, Eye eye, Vector3 point, float padding)
     {
         float angle = Vector3.Angle(gaze.direction, point - gaze.origin);
         Quaternion toView = Quaternion.Inverse(camera.transform.rotation);
         Vector3 g = toView * gaze.direction, p = toView * (point - gaze.origin);
         if (g.z <= 1e-4f || p.z <= 1e-4f)
-            return angle > baseRadius * (1f + amplitudes.x + amplitudes.y + amplitudes.z + amplitudes.w) + padding;
+            return angle > eye.Widest + padding;
         float th = Mathf.Atan2(p.y / p.z - g.y / g.z, p.x / p.z - g.x / g.z);
-        return angle > Outline(th) + padding;
+        return angle > eye.Outline(th) + padding;
     }
 
     bool SafeSphere(Vector3 point, float extent, float margin = 0f)
-        => SafeForEye(left, point, extent, margin, radius) && SafeForEye(right, point, extent, margin, radius);
+        => (!eyeL.masked || SafeForEye(left, point, extent, margin, eyeL.obscured))
+        && (!eyeR.masked || SafeForEye(right, point, extent, margin, eyeR.obscured));
 
     static bool SafeForEye(Ray gaze, Vector3 point, float extent, float margin, float radius)
     {
