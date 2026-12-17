@@ -9,6 +9,10 @@ public sealed class MouseGazeSource : MonoBehaviour, IGazeSource
 {
     public Camera cam;
 
+    internal delegate bool ScreenRay(Vector2 screen, out Ray ray);
+    /// <summary>Optional: maps a screen position to a gaze ray, for when the view is shown inside a panel.</summary>
+    internal ScreenRay screenToRay;
+
     public bool TryGetGaze(out Ray left, out Ray right, out bool perEye)
     {
         left = right = default(Ray);
@@ -16,7 +20,13 @@ public sealed class MouseGazeSource : MonoBehaviour, IGazeSource
         if (cam == null || Mouse.current == null)
             return false;
 
-        left = right = cam.ScreenPointToRay(Mouse.current.position.ReadValue());
+        Vector2 screen = Mouse.current.position.ReadValue();
+        if (screenToRay != null && screenToRay(screen, out Ray mapped))
+        {
+            left = right = mapped;
+            return true;
+        }
+        left = right = cam.ScreenPointToRay(screen);
         return true;
     }
 }

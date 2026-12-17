@@ -46,10 +46,20 @@ internal sealed class AMDKitchenLayout
     }
 
     readonly Renderer[] trayRim = new Renderer[4];
-    internal readonly TMP_Text Prompt, Status, Magnified, ZoomBadge;
+    internal readonly TMP_Text Prompt, Status, ZoomBadge;
     readonly TMP_Text readPrompt;
     internal readonly Transform Magnifier;
-    internal static readonly Vector2 MagnifierSize = new(.78f,.33f);
+    /// <summary>Quad that shows the live magnified camera view.</summary>
+    internal readonly Renderer MagnifierImage;
+    internal readonly TMP_Text Magnified;
+    // The magnifier is sized in degrees and always sits this far from the head (#20), so it never shrinks.
+    internal const float MagnifierDistance = 1f;
+    internal const float MagnifierWidthDeg = 26f, MagnifierHeightDeg = 13f;
+    static float Span(float degrees) => 2f * MagnifierDistance * Mathf.Tan(degrees * .5f * Mathf.Deg2Rad);
+    const float MagnifierBorder = .014f, MagnifierBadgeStrip = .046f;
+    internal static readonly Vector2 MagnifierImageSize = new(Span(MagnifierWidthDeg), Span(MagnifierHeightDeg));
+    internal static readonly Vector2 MagnifierSize = new(
+        MagnifierImageSize.x + 2f * MagnifierBorder, MagnifierImageSize.y + 2f * MagnifierBorder + MagnifierBadgeStrip);
     internal readonly TMP_Text[] CardRows = new TMP_Text[6];
 
     readonly Material plaster, oak, sage, paper, glass, dark, accent;
@@ -154,14 +164,15 @@ internal sealed class AMDKitchenLayout
         if (!editorPreview)
         {
             var collider = bottle.gameObject.AddComponent<BoxCollider>();
-            collider.size = new Vector3(.27f,.40f,.26f);
+            collider.size = new Vector3(.34f,.40f,.34f);
             Bottle = bottle.gameObject.AddComponent<AMDKitchenItem>();
         }
-        Piece(PrimitiveType.Cylinder,"Medicine bottle",Vector3.zero,new Vector3(.25f,.17f,.25f),sage,bottle);
-        Piece(PrimitiveType.Cylinder,"Bottle cap",Vector3.up*.18f,new Vector3(.20f,.035f,.20f),dark,bottle);
-        Vector3 back = Vector3.left*.122f;
-        Cube("Bottle back label",back,new Vector3(.235f,.14f,.018f),paper,bottle,rotation:facesLeft);
-        DoseLabel = Text("Dosage","Take 1 tablet daily",back + Vector3.left*.012f,.23f,.12f,.013f,facesLeft,Color.black,bottle);
+        // Wider bottle so the larger two-line back label fits (#20: cap height 0.013 -> 0.026 m).
+        Piece(PrimitiveType.Cylinder,"Medicine bottle",Vector3.zero,new Vector3(.32f,.17f,.32f),sage,bottle);
+        Piece(PrimitiveType.Cylinder,"Bottle cap",Vector3.up*.18f,new Vector3(.25f,.035f,.25f),dark,bottle);
+        Vector3 back = Vector3.left*.157f;
+        Cube("Bottle back label",back,new Vector3(.30f,.15f,.018f),paper,bottle,rotation:facesLeft);
+        DoseLabel = Text("Dosage","Take 1 tablet\ndaily",back + Vector3.left*.012f,.29f,.14f,.026f,facesLeft,Color.black,bottle);
         Bottle?.SetLabel(DoseLabel);
         for (int i = 0; i < Answers.Length; i++)
         {
@@ -185,13 +196,21 @@ internal sealed class AMDKitchenLayout
                 Piece(PrimitiveType.Sphere,"Tablet icon",new Vector3(-.027f,-.036f,(p-i*.5f)*.046f),
                     new Vector3(.010f,.020f,.037f),dark,face);
         }
-        Magnifier = new GameObject("World-fixed reading window").transform;
+        // Magnifier: a card with a badge strip on top and a quad that shows a live camera view (#20, #28).
+        Magnifier = new GameObject("Magnifier window").transform;
         Magnifier.SetParent(root, false);
-        Cube("Magnifier card", Vector3.zero, new Vector3(MagnifierSize.x,MagnifierSize.y,.024f), paper, Magnifier);
-        ZoomBadge = Text("Magnification", "2× magnifier", new Vector3(0,.109f,-.015f), .73f,.08f,.028f, Quaternion.identity, parent:Magnifier);
-        Magnified = Text("Magnified content", "", new Vector3(0,-.034f,-.015f), .73f,.21f,.034f, Quaternion.identity, Color.black, parent:Magnifier);
+        Cube("Magnifier card", Vector3.zero, new Vector3(MagnifierSize.x,MagnifierSize.y,.024f), dark, Magnifier);
+        ZoomBadge = Text("Magnification", "2× magnifier", new Vector3(0,MagnifierSize.y*.5f-MagnifierBadgeStrip*.55f,-.015f),
+            MagnifierImageSize.x,MagnifierBadgeStrip,.018f, Quaternion.identity, Color.white, parent:Magnifier);
+        MagnifierImage = Piece(PrimitiveType.Quad, "Magnified view", new Vector3(0,-MagnifierBadgeStrip*.5f,-.0135f),
+            new Vector3(MagnifierImageSize.x, MagnifierImageSize.y, 1f), paper, Magnifier).GetComponent<Renderer>();
+        MagnifierImage.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        // Optional text view (the original magnifier): the label re-typeset large, shown on the white image area.
+        Magnified = Text("Magnified content", "", new Vector3(0,-MagnifierBadgeStrip*.5f,-.015f),
+            MagnifierImageSize.x*.95f, MagnifierImageSize.y*.92f, .034f, Quaternion.identity, Color.black, parent:Magnifier);
         Magnified.textWrappingMode = TextWrappingModes.Normal;
         Magnified.overflowMode = TextOverflowModes.Truncate;
+        Magnified.gameObject.SetActive(false);
         Magnifier.gameObject.SetActive(false);
 
     }
@@ -350,7 +369,7 @@ internal sealed class AMDKitchenLayout
 
         Rule(-.347f);
         Line("Each round has visual help, sound help or no help.",left,-.381f,1.03f,.02f);
-        Line("Visual help stays in place or moves out of your blind spot.",left,-.416f,1.03f,.02f);
+        Line("Visual help stays put, moves aside, or follows your gaze.",left,-.416f,1.03f,.02f);
     }
 
     internal void SetTrayReady(bool ready)
