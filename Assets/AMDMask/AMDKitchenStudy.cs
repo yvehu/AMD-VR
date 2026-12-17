@@ -81,15 +81,50 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     AMDKitchenItem target, lastSpoken;
     Trial trial, pendingTask = Trial.Find;
     Condition condition, pendingCondition = Condition.Fixed;
-    static readonly int[] Diameters = { 5, 10, 15 };
-    int diameterIndex = 1;
-    // Per-eye blind spots: "Different" gives each eye its own size; 0° is a healthy eye.
-    static readonly int[] EyeSizes = { 0, 5, 10, 15 };
+    // Blind spots, chosen per round on the operator panel. "Same" uses one set of choices for both eyes;
+    // "Different" gives each eye its own (size 0 = healthy eye).
+    sealed class EyeChoice
+    {
+        internal int pattern, size = 2, bumps = 1, shape, warp = 1;
+        internal EyeChoice Copy() => (EyeChoice)MemberwiseClone();
+    }
+    // Size: Central = blind-spot diameter; Scattered / Large + small = radius of the area around gaze ("spread").
+    static readonly int[] SizeValues = { 0, 10, 15, 20 };
+    static readonly string[] PatternNames = { "Central", "Scattered", "Large + small" };
+    static readonly string[] PatternKeys = { "central", "scattered", "large_small" };
+    static readonly string[] BumpNames = { "Smooth", "Bumpy", "Very bumpy" };
+    static readonly float[] BumpValues = { 0f, .15f, .3f };
+    static readonly string[] WarpNames = { "No warp", "Mild warp", "Strong warp" };
+    static readonly float[] WarpValues = { 0f, 1f, 2f };
+    const int ShapeCount = 4;
+    readonly EyeChoice sameEyes = new EyeChoice();
+    readonly EyeChoice leftChoice = new EyeChoice();
+    readonly EyeChoice rightChoice = new EyeChoice { size = 0, shape = 1 };
+    EyeChoice roundLeft = new EyeChoice(), roundRight = new EyeChoice();
+    int editEye;   // which eye the panel edits when Eyes = Different: 0 left, 1 right
+    EyeChoice Editing => !differentEyes ? sameEyes : editEye == 0 ? leftChoice : rightChoice;
     bool differentEyes;
     int desktopEye = 2;   // desktop preview: 0 left eye, 1 right eye, 2 both side by side
     bool DesktopBoth => desktopEye == 2;
-    int leftSizeIndex = 3, rightSizeIndex = 0;
-    string roundEyes = "";
+    string roundEyes = "", roundKey = "";
+
+    static string Describe(EyeChoice c)
+        => c.size == 0 ? "healthy" : $"{PatternNames[c.pattern].ToLowerInvariant()} {SizeValues[c.size]}°";
+
+    /// <summary>Pattern, size, bumpiness, shape and distortion for the trial log.</summary>
+    static string EyeCsv(EyeChoice c)
+        => c.size == 0 ? "healthy,0,,,"
+            : FormattableString.Invariant($"{PatternKeys[c.pattern]},{SizeValues[c.size]},{BumpValues[c.bumps]:0.##},{c.shape + 1},{WarpValues[c.warp]:0.#}");
+
+    static void ApplyEye(EyeMask eye, EyeChoice c)
+    {
+        eye.enabled = c.size > 0;
+        eye.pattern = (BlindSpotPattern)c.pattern;
+        eye.diameter = SizeValues[c.size];
+        eye.seed = c.shape + 1;
+        eye.irregularity = BumpValues[c.bumps];
+        eye.distortion = WarpValues[c.warp];
+    }
     [SerializeField, Min(1)] int pantrySeconds = 90;
     Trial previousTask;
     int previousPromptIndex;
@@ -440,23 +475,28 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
         condition = pendingCondition;
         mask.mode = condition == Condition.Normal ? MaskMode.Off : MaskMode.V1;
-        mask.scotomaDiameter = Diameters[diameterIndex];
+        if (sameEyes.size == 0) sameEyes.size = 2;   // "Same" has no healthy option
         mask.eyes = differentEyes ? EyeSettings.Different : EyeSettings.Same;
+        mask.pattern = (BlindSpotPattern)sameEyes.pattern;
+        mask.scotomaDiameter = SizeValues[sameEyes.size];
+        mask.shapeSeed = sameEyes.shape + 1;
+        mask.irregularity = BumpValues[sameEyes.bumps];
+        mask.distortion = WarpValues[sameEyes.warp];
         if (differentEyes)
         {
             mask.leftEye ??= new EyeMask();
-            mask.rightEye ??= new EyeMask { seed = 2 };
-            mask.leftEye.enabled = mask.rightEye.enabled = true;
-            mask.leftEye.diameter = EyeSizes[leftSizeIndex];
-            mask.rightEye.diameter = EyeSizes[rightSizeIndex];
-            mask.leftEye.irregularity = mask.rightEye.irregularity = .15f;
+            mask.rightEye ??= new EyeMask();
+            ApplyEye(mask.leftEye,leftChoice);
+            ApplyEye(mask.rightEye,rightChoice);
         }
+        roundLeft = (differentEyes ? leftChoice : sameEyes).Copy();
+        roundRight = (differentEyes ? rightChoice : sameEyes).Copy();
         roundEyes = pendingCondition == Condition.Normal ? ""
-            : differentEyes ? $"L {EyeSizes[leftSizeIndex]}° · R {EyeSizes[rightSizeIndex]}°" : $"{Diameters[diameterIndex]}°";
+            : differentEyes ? $"L {Describe(roundLeft)} · R {Describe(roundRight)}" : Describe(sameEyes);
+        roundKey = pendingCondition == Condition.Normal ? "" : EyeCsv(roundLeft) + "|" + EyeCsv(roundRight);
         toastUntil = 0;
         submittedDose = 0;
         mask.blurOuterRadius = 10f;
-        mask.irregularity = .15f;
         trialId++;
         errors = activations = panelMoves = peakZoom = lensOpens = 0;
         zoom = MinZoom;
@@ -689,7 +729,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             condition == Condition.Normal ? 0 : Mathf.RoundToInt(Mathf.Max(mask.DiameterFor(true),mask.DiameterFor(false))),
             coreOccluded,lensOpens == 0 ? "" : TextView ? "label_text" : FrozenView ? "frozen_camera" : "live_camera",lensOpens,
             condition == Condition.Normal ? "" : mask.eyes == EyeSettings.Different ? "different" : "same",
-            condition == Condition.Normal ? 0f : mask.DiameterFor(true),condition == Condition.Normal ? 0f : mask.DiameterFor(false));
+            condition == Condition.Normal ? ",,,," : EyeCsv(roundLeft),condition == Condition.Normal ? ",,,," : EyeCsv(roundRight));
         if (teardown)
         {
             trial = Trial.None;
@@ -699,7 +739,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         if (!desktopTrial && result == "correct" && condition is Condition.Fixed or Condition.Adaptive)
         {
             string key = trial == Trial.Find ? targetName + "/" + layoutSeed : "Bottle/" + dose;
-            key += $"/{roundEyes}";
+            key += $"/{roundKey}";
             pairedTimes.TryGetValue(key,out var times);
             if (condition == Condition.Fixed) times.Fixed = end-started;
             else times.Adaptive = end-started;
@@ -1047,10 +1087,12 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     TMP_InputField idField;
     TMP_Text liveTask, liveVision, timer, result, overlap, checkStatus;
     Button vision, startButton, stopButton, checkButton, replayButton;
-    readonly Button[] tasks = new Button[2], sizes = new Button[3], choices = new Button[6], views = new Button[3];
-    readonly Button[] eyeModes = new Button[2], leftSizes = new Button[4], rightSizes = new Button[4], desktopEyes = new Button[3];
-    RectTransform sizeRow, leftEyeRow, rightEyeRow;
-    TMP_Text blindSpotLabel;
+    readonly Button[] tasks = new Button[2], choices = new Button[6], views = new Button[3];
+    readonly Button[] eyeModes = new Button[2], editButtons = new Button[2], patterns = new Button[3], sizes = new Button[4],
+        desktopEyes = new Button[3];
+    Button bumpsButton, shapeButton, warpButton;
+    RectTransform editRow;
+    TMP_Text sizeLabel;
     static readonly string[] MagnifierViewNames = { "Live", "Frozen", "Label text" };
     MouseGazeSource mouseGaze;
     RectTransform magnifierHeading, magnifierChoices;
@@ -1266,23 +1308,27 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         Label(Node(eyesRow,"Eyes label"),"Eyes");
         eyeModes[0]=Control(eyesRow,"Same",()=>differentEyes=false);
         eyeModes[1]=Control(eyesRow,"Different",()=>differentEyes=true);
-        blindSpotLabel = Label(Row("Blind spot",22),"Blind spot");
-        var size = sizeRow = Row("Diameter",40,true);
+        editRow = Row("Edit eye",40,true);
+        Label(Node(editRow,"Edit label"),"Edit");
+        editButtons[0]=Control(editRow,"Left eye",()=>editEye=0);
+        editButtons[1]=Control(editRow,"Right eye",()=>editEye=1);
+        var patternRow = Row("Pattern",40,true);
+        for (int i=0;i<patterns.Length;i++)
+        {
+            int index=i;
+            patterns[i]=Control(patternRow,PatternNames[i],()=>Editing.pattern=index);
+        }
+        var sizeRow = Row("Size",40,true);
+        sizeLabel = Label(Node(sizeRow,"Size label"),"Diameter");
         for (int i=0;i<sizes.Length;i++)
         {
             int index=i;
-            sizes[i]=Control(size,Diameters[i]+"°",()=>diameterIndex=index);
+            sizes[i]=Control(sizeRow,i == 0 ? "Healthy" : SizeValues[i]+"°",()=>Editing.size=index);
         }
-        leftEyeRow = Row("Left eye",40,true);
-        Label(Node(leftEyeRow,"Left label"),"Left");
-        rightEyeRow = Row("Right eye",40,true);
-        Label(Node(rightEyeRow,"Right label"),"Right");
-        for (int i=0;i<EyeSizes.Length;i++)
-        {
-            int index=i;
-            leftSizes[i]=Control(leftEyeRow,EyeSizes[i]+"°",()=>leftSizeIndex=index);
-            rightSizes[i]=Control(rightEyeRow,EyeSizes[i]+"°",()=>rightSizeIndex=index);
-        }
+        var shapeRow = Row("Shape",40,true);
+        bumpsButton = Control(shapeRow,BumpNames[1],()=>Editing.bumps=(Editing.bumps+1)%BumpNames.Length);
+        shapeButton = Control(shapeRow,"Shape 1",()=>Editing.shape=(Editing.shape+1)%ShapeCount);
+        warpButton = Control(shapeRow,WarpNames[1],()=>Editing.warp=(Editing.warp+1)%WarpNames.Length);
         var desktopEyeRow = Row("Desktop eye",40,true);
         Label(Node(desktopEyeRow,"Desktop eye label"),"Desktop");
         desktopEyes[0]=Control(desktopEyeRow,"Left eye",()=>desktopEye=0);
@@ -1346,7 +1392,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             });
         }
         dropdown.gameObject.SetActive(false);
-        desktop.scaleFactor = Mathf.Min(1f,Screen.height/1160f,Screen.width/700f);
+        desktop.scaleFactor = Mathf.Min(1f,Screen.height/1240f,Screen.width/700f);
         BuildSpectator();
         RefreshDesktop();
     }
@@ -1377,7 +1423,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
     void UpdateDesktop()
     {
-        desktop.scaleFactor = Mathf.Min(1f,Screen.height/1160f,Screen.width/700f);
+        desktop.scaleFactor = Mathf.Min(1f,Screen.height/1240f,Screen.width/700f);
         if (Time.unscaledTime >= nextRefresh)
         {
             nextRefresh = Time.unscaledTime+.1f;
@@ -1405,9 +1451,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             else if (k.digit4Key.wasPressedThisFrame) pendingCondition = Condition.Adaptive;
             else if (k.digit5Key.wasPressedThisFrame) pendingCondition = Condition.Sound;
             else if (k.digit6Key.wasPressedThisFrame) pendingCondition = Condition.Follow;
-            else if (k.f5Key.wasPressedThisFrame) diameterIndex = 0;
-            else if (k.f6Key.wasPressedThisFrame) diameterIndex = 1;
-            else if (k.f7Key.wasPressedThisFrame) diameterIndex = 2;
+            else if (k.f5Key.wasPressedThisFrame) Editing.size = 1;
+            else if (k.f6Key.wasPressedThisFrame) Editing.size = 2;
+            else if (k.f7Key.wasPressedThisFrame) Editing.size = 3;
             else if (k.f8Key.wasPressedThisFrame) magnifierView = MagnifierView.LiveCamera;
             else if (k.f9Key.wasPressedThisFrame) magnifierView = MagnifierView.Frozen;
             else if (k.f10Key.wasPressedThisFrame) magnifierView = MagnifierView.LabelText;
@@ -1430,20 +1476,24 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         Paint(vision,false,ready);
         vision.GetComponentInChildren<TMP_Text>().text = VisionNames[(int)pendingCondition];
         for(int i=0;i<choices.Length;i++) Paint(choices[i],i==(int)pendingCondition,ready);
-        for(int i=0;i<sizes.Length;i++)
-            Paint(sizes[i],pendingCondition!=Condition.Normal && diameterIndex==i,ready && pendingCondition!=Condition.Normal);
-        // Per-eye blind spots: Same shows one size row, Different shows a row per eye (0° = healthy).
+        // Blind spots: Same edits both eyes at once; Different edits the eye chosen in the Edit row.
         bool amd = pendingCondition != Condition.Normal;
+        if (!differentEyes && sameEyes.size == 0) sameEyes.size = 2;
+        var editing = Editing;
+        bool spots = amd && editing.size > 0;
         for(int i=0;i<eyeModes.Length;i++) Paint(eyeModes[i],amd && (i==1)==differentEyes,ready && amd);
-        sizeRow.gameObject.SetActive(!differentEyes);
-        leftEyeRow.gameObject.SetActive(differentEyes);
-        rightEyeRow.gameObject.SetActive(differentEyes);
-        blindSpotLabel.text = differentEyes ? "Blind spot per eye   (0° = healthy)" : "Blind spot";
-        for(int i=0;i<EyeSizes.Length;i++)
-        {
-            Paint(leftSizes[i],amd && leftSizeIndex==i,ready && amd);
-            Paint(rightSizes[i],amd && rightSizeIndex==i,ready && amd);
-        }
+        editRow.gameObject.SetActive(differentEyes);
+        for(int i=0;i<editButtons.Length;i++) Paint(editButtons[i],amd && i==editEye,ready && amd);
+        for(int i=0;i<patterns.Length;i++) Paint(patterns[i],spots && editing.pattern==i,ready && spots);
+        sizes[0].gameObject.SetActive(differentEyes);
+        for(int i=0;i<sizes.Length;i++) Paint(sizes[i],amd && editing.size==i,ready && amd);
+        sizeLabel.text = editing.pattern == 0 ? "Diameter" : "Spread";
+        bumpsButton.GetComponentInChildren<TMP_Text>().text = BumpNames[editing.bumps];
+        shapeButton.GetComponentInChildren<TMP_Text>().text = $"Shape {editing.shape + 1}";
+        warpButton.GetComponentInChildren<TMP_Text>().text = WarpNames[editing.warp];
+        Paint(bumpsButton,false,ready && spots);
+        Paint(shapeButton,false,ready && spots);
+        Paint(warpButton,false,ready && spots);
         for(int i=0;i<desktopEyes.Length;i++) Paint(desktopEyes[i],i==desktopEye,true);
         // Magnifier view only for rounds whose help is the magnifier; Live only with follow help,
         // Label text only for the Read task.
