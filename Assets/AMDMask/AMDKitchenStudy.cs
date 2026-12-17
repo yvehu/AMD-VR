@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine.XR.Interaction.Toolkit.Locomotion.Jump;
+using UnityEngine.XR.Interaction.Toolkit.Locomotion.Gravity;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -16,7 +17,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 {
     enum Trial { None, Find, Bottle }
     enum Condition { Normal, NoAid, Fixed, Adaptive, Sound, Follow }
-    static readonly string[] Conditions = { "Normal vision", "AMD without help", "AMD with fixed help", "AMD with adaptive help", "AMD with sound", "AMD with follow help" };
+    static readonly string[] Conditions = { "Normal vision", "AMD without help", "AMD with fixed help", "AMD with adaptive help", "AMD with speech aid", "AMD with aid beside the blind spot" };
     static readonly int[] FindSlots = { 4, 9, 7, 11 };
     [SerializeField] InputActionAsset controls;
     [SerializeField] int sessionSeed = 6173;
@@ -78,7 +79,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     Color toastColor;
     double toastUntil;
 
-    AMDKitchenItem target, lastSpoken;
+    AMDKitchenItem target;
     Trial trial, pendingTask = Trial.Find;
     Condition condition, pendingCondition = Condition.Fixed;
     // Blind spots, chosen per round on the operator panel. "Same" uses one set of choices for both eyes;
@@ -131,6 +132,8 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     int previousPromptIndex;
     JumpProvider jump;
     bool restoreJump;
+    GravityProvider rigGravity;
+    bool restoreGravity;
     readonly Dictionary<string,(double? Fixed,double? Adaptive)> pairedTimes = new();
     int dose, trialId, findIndex, errors, activations, panelMoves;
     double started, nextSample, tracked, occluded, coreOccluded, outside;
@@ -140,6 +143,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     bool aidShown, validGaze;
     bool desktopTrial;
     bool? trayReady;
+    AMDKitchenItem gazeTrayItem;
+    double gazeTrayUntil;
+    const double TrayGraceSeconds = .10;
     readonly AMDKitchenPanelPlacement placement = new();
     readonly float[] cornerOverlap = new float[4], cornerCooldown = new float[4], cornerOffset = new float[4];
     LineRenderer[] corners;
@@ -174,6 +180,58 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         => new(room, font, plaster, oak, sage, paper, glass, dark, accent, editorPreview);
 
 
+    Unity.XR.CoreUtils.XROrigin kitchenRig;
+    Button floorDown, floorReset, floorUp;
+    int floorCm;
+
+    bool placedOnMat;
+    float trackedTime;
+
+    void CenterOnMat()
+    {
+        if (!kitchenRig || gazeCheck.Active) return;
+        var head = mask.xrCamera.transform;
+        var mat = kitchen.StandingMat;
+        Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        if (forward.sqrMagnitude > .01f)
+            kitchenRig.transform.RotateAround(head.position, Vector3.up,
+                Vector3.SignedAngle(forward, mat.forward, Vector3.up));
+        // Use a standing eye height even when the runtime reports a bad floor.
+        Vector3 target = mat.TransformPoint(Vector3.up) + Vector3.up * 1.60f;
+        kitchenRig.transform.position += target - head.position;
+        floorCm = 0;
+        floorReset.GetComponentInChildren<TMP_Text>().text = "Center on mat";
+        placedOnMat = true;
+        trackedTime = 0;
+        Debug.Log($"Kitchen centered on mat. Head {head.position}, rig {kitchenRig.transform.position}");
+    }
+
+    void PlaceWhenTracked()
+    {
+        if (!kitchenRig || !UnityEngine.XR.XRSettings.isDeviceActive) return;
+        var head = mask.xrCamera.transform;
+        if (placedOnMat && head.position.y > kitchen.StandingMat.position.y) return;
+        var hmd = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.Head);
+        if (!hmd.TryGetFeatureValue(UnityEngine.XR.CommonUsages.isTracked, out bool tracked) || !tracked)
+        {
+            trackedTime = 0;
+            return;
+        }
+        trackedTime += Time.unscaledDeltaTime;
+        if (trackedTime >= .4f) CenterOnMat();
+    }
+
+    // Move the headset and hands together. Leave the runtime's room calibration intact.
+    void SetFloor(int cm)
+    {
+        if (!kitchenRig || gazeCheck.Active) return;
+        cm = Mathf.Clamp(cm,-150,150);
+        kitchenRig.transform.position += Vector3.up * ((floorCm - cm) * .01f);
+        floorCm = cm;
+        floorReset.GetComponentInChildren<TMP_Text>().text = floorCm == 0 ? "Center on mat" : $"Center {floorCm:+0;-0;0} cm";
+        Debug.Log($"Kitchen floor adjustment {floorCm} cm, eye height {mask.xrCamera.transform.position.y:F2} m");
+    }
+
     void Awake()
     {
         mask = GetComponent<AMDMaskController>();
@@ -207,7 +265,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         submit.AddBinding("<OculusTouchController>{RightHand}/triggerPressed");
         pointers = FindObjectsByType<NearFarInteractor>(FindObjectsInactive.Include,FindObjectsSortMode.None);
         fallbackPointers = FindObjectsByType<XRRayInteractor>(FindObjectsInactive.Include,FindObjectsSortMode.None);
-        jump = mask.xrCamera.GetComponentInParent<Unity.XR.CoreUtils.XROrigin>()?.GetComponentInChildren<JumpProvider>();
+        kitchenRig = mask.xrCamera.GetComponentInParent<Unity.XR.CoreUtils.XROrigin>();
+        jump = kitchenRig?.GetComponentInChildren<JumpProvider>();
+        rigGravity = kitchenRig?.GetComponentInChildren<GravityProvider>(true);
         zoomStick = new InputAction("Bottle magnification",InputActionType.Value,expectedControlType:"Vector2");
         zoomStick.AddBinding("<XRController>{RightHand}/thumbstick");
         log = new AMDKitchenLog();
@@ -228,12 +288,16 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         submit?.Enable();
         restoreJump = jump != null && jump.enabled;
         if (restoreJump) jump.enabled = false;
+        // The kitchen has a finite floor. Keep tracked height even if the rig loses ground contact.
+        restoreGravity = rigGravity != null && rigGravity.useGravity;
+        if (restoreGravity) rigGravity.useGravity = false;
     }
     void OnDisable()
     {
         // Leaving Play mode can destroy the kitchen objects before this runs: log the round, touch nothing else.
         if (trial != Trial.None) Finish("interrupted",teardown:true);
         if (restoreJump && jump != null) jump.enabled = true;
+        if (restoreGravity && rigGravity != null) rigGravity.useGravity = true;
         zoomStick?.Disable();
         secondaryTick?.Disable();
         activate?.Disable();
@@ -279,30 +343,20 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             return;
         }
         bool help = activate.WasPressedThisFrame() || DesktopKey(Key.H), confirm = submit.WasPressedThisFrame();
-        Ray aim = default;
-        Transform hand = RightAimOrigin();
-        if (hand != null) aim = new Ray(hand.position,hand.forward);
-
         if (trial == Trial.None)
         {
             if (help) voice.PlayOneShot(success,.09f);
             return;
         }
-        if (trial == Trial.Bottle && condition == Condition.Sound && !voice.isPlaying) aidShown = false;
+        if (condition == Condition.Sound && !voice.isPlaying) aidShown = false;
         if (help) UseHelp();
         if (magnify && ExtraLensRound) ToggleExtraLens();
         if (LensActive) UpdateZoom();
-        Collider hit = trial == Trial.Find && aim.direction.sqrMagnitude > .5f && Physics.Raycast(aim,out var pointed,5f,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
-            ? pointed.collider : null;
-        if (trial == Trial.Find && condition == Condition.Sound && aidShown)
-        {
-            var item = hit == null ? null : hit.GetComponentInParent<AMDKitchenItem>();
-            if (item != null && item != lastSpoken)
-                PlayClip(Clip("name_" + item.name.Replace(' ','_')));
-            lastSpoken = item;
-        }
         if (trial == Trial.Bottle)
         {
+            // Only the answer buttons use the controller pointer.
+            Transform hand = RightAimOrigin();
+            Ray aim = hand != null ? new Ray(hand.position, hand.forward) : default;
             // Use the same ray hit for hover and submission. A miss clears the choice.
             PointAtDose(DoseUnderRay(aim));
             if (confirm && pointedDose > 0) { SubmitDose(pointedDose); return; }
@@ -341,7 +395,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     string HelpKey => condition switch
     {
         Condition.Normal or Condition.NoAid => "off",
-        Condition.Sound => trial == Trial.Find ? "names" : "label",
+        Condition.Sound => trial == Trial.Find ? "gaze_names" : "gaze_label",
         Condition.Follow => "magnifier",
         _ => trial == Trial.Find ? "corners" : "magnifier",
     };
@@ -408,7 +462,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         toastMark.enabled = toast && (toastText == "Correct" || toastText == "Not quite");
         crossStroke.enabled = toastMark.enabled && toastText == "Not quite";
         title.text = freeLook ? "Look around" : toast ? toastText : !running ? "Welcome to the kitchen"
-            : preview ? AnswerHints[pointedDose] : intro ? taskTitle : trayReady == true ? "Release the grip over the tray"
+            : preview ? AnswerHints[pointedDose] : intro ? taskTitle : trayReady == true ? "Release grip to drop"
             : compactTask;
         title.rectTransform.sizeDelta = new Vector2(details ? .50f : .42f,.047f);
         title.color = toast ? toastColor : preview ? Gold : Color.white;
@@ -434,8 +488,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             bool available = condition != Condition.Normal && condition != Condition.NoAid;
             glyph.gameObject.SetActive(available);
             helpLabel.color = Color.white;
-            helpLabel.text = !available ? "No help this round" : aidShown ? "Hide"
-                : condition == Condition.Sound ? trial == Trial.Find ? "Hear the item you point at" : "Hear the label"
+            helpLabel.text = !available ? "No help this round"
+                : condition == Condition.Sound ? trial == Trial.Find ? "Look at a package to hear its name" : "Look at the bottle to hear the dose"
+                : aidShown ? "Hide"
                 : condition == Condition.Follow ? "Magnify what you look at"
                 : trial == Trial.Find ? "Mark the item" : "Magnify the label";
             if (available && ExtraLensRound)
@@ -465,7 +520,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         toastUntil = Time.unscaledTimeAsDouble + 1.5;
     }
 
-    bool freeLook, showOperatorOverlays, calibrated, resized;
+    bool freeLook, showOperatorOverlays, calibrated, simulationChanged;
     Button freeButton, overlayButton, calibrationButton;
     TMP_Text warning;
     Slider diameter;
@@ -486,11 +541,39 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         float value = degrees == 0 && differentEyes ? 0 : Mathf.Clamp(Mathf.Round(degrees * 2) / 2, 2, 25);
         if (Editing.size == value) return;
         Editing.size = value;
+        ApplyLiveChange("size", value);
+        RefreshDesktop();
+    }
+
+    void CycleBumpiness()
+    {
+        var eye = Editing;
+        eye.bumps = (eye.bumps + 1) % BumpValues.Length;
+        ApplyLiveChange("bumpiness", BumpValues[eye.bumps]);
+    }
+
+    void CycleShape()
+    {
+        var eye = Editing;
+        eye.shape = (eye.shape + 1) % ShapeCount;
+        ApplyLiveChange("shape", eye.shape + 1);
+    }
+
+    void CycleWarp()
+    {
+        var eye = Editing;
+        eye.warp = (eye.warp + 1) % WarpValues.Length;
+        ApplyLiveChange("warp", WarpValues[eye.warp]);
+    }
+
+    void ApplyLiveChange(string parameter, float value)
+    {
         if (trial != Trial.None)
         {
-            resized = true;
-            log.SizeChange(trialId, Time.realtimeSinceStartupAsDouble,
-                !differentEyes ? "both" : editEye == 0 ? "left" : "right", value);
+            simulationChanged = true;
+            string eye = !differentEyes ? "both" : editEye == 0 ? "left" : "right";
+            string key = parameter == "size" ? $"size_{eye}_deg" : $"{parameter}_{eye}";
+            log.SimulationChange(trialId, Time.realtimeSinceStartupAsDouble, key, value);
         }
         if (freeLook || trial != Trial.None) ApplySimulation();
     }
@@ -527,7 +610,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         trial = previousTask = pendingTask;
 
         condition = pendingCondition;
-        freeLook = resized = false;
+        freeLook = simulationChanged = false;
         ApplySimulation();
         roundLeft = (differentEyes ? leftChoice : sameEyes).Copy();
         roundRight = (differentEyes ? rightChoice : sameEyes).Copy();
@@ -538,6 +621,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         errors = activations = panelMoves = peakZoom = lensOpens = 0;
         zoom = MinZoom;
         tracked = occluded = coreOccluded = outside = 0;
+        gazeTrayItem = null;
         trayReady = null;
         kitchen.SetTrayReady(false);
 
@@ -574,7 +658,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
     void ReplayInstructions()
     {
-        if (trial == Trial.Bottle && condition == Condition.Sound) aidShown = false;
+        if (condition == Condition.Sound) aidShown = false;
         if (introduction != null) StopCoroutine(introduction);
         voice.Stop();
         introduction = StartCoroutine(Announce(roundPrompt));
@@ -582,12 +666,15 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     void UseHelp()
     {
         if (condition is Condition.Normal or Condition.NoAid) return;
-        if (condition == Condition.Sound && trial == Trial.Bottle)
+        if (condition == Condition.Sound)
         {
-            if (aidShown && voice.isPlaying) { HideHelp(); return; }
-            aidShown = true;
-            activations++;
-            PlayClip(Clip("dose_" + dose));
+            // Take one sample on the button edge. No target snapping or controller fallback.
+            if (!TryGaze(out Ray gaze))
+            {
+                Toast("Gaze unavailable", Color.white);
+                return;
+            }
+            SpeakAtGaze(gaze);
             return;
         }
         if (aidShown) { if (ExtraLensRound) HideCorners(); else HideHelp(); }
@@ -598,6 +685,36 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             aidShown = true;
         }
     }
+
+    void SpeakAtGaze(Ray gaze)
+    {
+        // A nearer object blocks the readout, even if the requested item is behind it.
+        var item = Physics.Raycast(gaze, out var hit, 5f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+            ? hit.collider.GetComponentInParent<AMDKitchenItem>() : null;
+        string key = null;
+        if (item != null && trial == Trial.Find && Array.IndexOf(kitchen.Pantry, item) >= 0)
+            key = "name_" + item.name.Replace(' ', '_');
+        else if (trial == Trial.Bottle && item == kitchen.Bottle)
+            key = "dose_" + dose;
+
+        if (key == null)
+        {
+            Toast(trial == Trial.Find ? "Look at a package" : "Look at the bottle", Color.white);
+            return;
+        }
+        var clip = Clip(key);
+        if (clip == null)
+        {
+            Debug.LogWarning($"[AMDKitchen] Missing speech clip: {key}");
+            Toast("Audio unavailable", Color.white);
+            return;
+        }
+        toastUntil = 0;
+        activations++;
+        aidShown = true;
+        PlayClip(clip);
+    }
+
     /// <summary>
     /// Opens the camera magnifier. Fixed and Adaptive: the panel goes in the first free slot beside the blind
     /// spot (below, right, left, above) and the camera stays aimed at what you were looking at. Follow: the
@@ -608,19 +725,10 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         if (!AMDKitchenAidView.TryCreate(mask,out var view)) return false;
         Vector3 gaze = view.GazeDirection;
         Transform head = mask.xrCamera.transform;
-        var size = AMDKitchenLayout.MagnifierSize;
-        const float distance = AMDKitchenLayout.MagnifierDistance;
-        if (condition == Condition.Follow)
-            placement.Begin(-1);
-        else
-        {
-            if (!view.TryBesideScotoma(gaze,size,distance,-1,-1,out magnifierAnchor,out int slot))
-            {
-                magnifierAnchor = view.BelowScotoma(gaze,size,distance);
-                slot = 0;
-            }
-            placement.Begin(slot);
-        }
+        // Fit once on opening so gaze motion never causes the magnifier to pulse.
+        float scale = view.FitMagnifier(gaze, out magnifierAnchor, out int slot);
+        kitchen.Magnifier.localScale = new Vector3(scale, scale, 1f);
+        placement.Begin(condition == Condition.Follow ? -1 : slot);
         // Aim at the point you were looking at, so the view doesn't drift when your head moves.
         var ray = new Ray(head.position,gaze);
         lensAimPoint = Physics.Raycast(ray,out var hit,5f,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
@@ -677,7 +785,6 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     void HideHelp()
     {
         aidShown = false;
-        lastSpoken = null;
         if (condition == Condition.Sound) voice.Stop();
         CloseLens();
         HideCorners();
@@ -773,7 +880,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
             mask.mode = MaskMode.Off;
             return;
         }
-        if (!resized && !desktopTrial && result == "correct" && condition is Condition.Fixed or Condition.Adaptive)
+        if (!simulationChanged && !desktopTrial && result == "correct" && condition is Condition.Fixed or Condition.Adaptive)
         {
             string key = trial == Trial.Find ? targetName + "/" + layoutSeed : "Bottle/" + dose;
             key += $"/{roundKey}";
@@ -807,6 +914,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     void LateUpdate()
     {
         if (gazeCheck.Active) return;
+        PlaceWhenTracked();
         kitchen.AnimateAnswers(pointedDose,Time.unscaledDeltaTime);
         FollowHud(false);
         UpdateTrayFeedback();
@@ -817,7 +925,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         if (aidShown && !LensCondition && trial == Trial.Find) UpdateCorners(view,dt);
         if (!LensActive || trial == Trial.None) return;
         if (!validGaze) placement.BreakObservation();
-        var size = AMDKitchenLayout.MagnifierSize;
+        var size = AMDKitchenLayout.MagnifierSize * kitchen.Magnifier.localScale.x;
         const float distance = AMDKitchenLayout.MagnifierDistance;
         Vector3 from, to;
         bool moved = condition == Condition.Follow
@@ -884,7 +992,10 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     void SubmitLens(Vector3 position,Quaternion rotation)
     {
         lens.transform.SetPositionAndRotation(position,rotation);
-        float vfov = AMDKitchenLayout.MagnifierHeightDeg / zoom, hfov = AMDKitchenLayout.MagnifierWidthDeg / zoom;
+        float scale = kitchen.Magnifier.localScale.x;
+        float Fov(float span) => 2f * Mathf.Atan(span * scale / (2f * AMDKitchenLayout.MagnifierDistance)) * Mathf.Rad2Deg / zoom;
+        float vfov = Fov(AMDKitchenLayout.MagnifierImageSize.y);
+        float hfov = Fov(AMDKitchenLayout.MagnifierImageSize.x);
         lens.fieldOfView = vfov;
         lens.aspect = Mathf.Tan(hfov * .5f * Mathf.Deg2Rad) / Mathf.Tan(vfov * .5f * Mathf.Deg2Rad);
 
@@ -975,7 +1086,8 @@ public sealed class AMDKitchenStudy : MonoBehaviour
 
     void OnPantryRelease(AMDKitchenItem item)
     {
-        bool overTray = CanDropInTray(item, item.ReleaseAim);
+        bool overTray = trial == Trial.Find && TrayReadyFor(item, item.ReleaseAim);
+        if (gazeTrayItem == item) gazeTrayItem = null;
         if (trial != Trial.Find)
         {
             item.Restore();
@@ -983,7 +1095,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         }
         if (!overTray)
         {
-            Toast("Aim at the tray, then release",Color.white);
+            Toast("Look or point at the tray, then release",Color.white);
             item.Restore();
             return;
         }
@@ -1018,12 +1130,38 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         return aim is Ray ray && opening.IntersectRay(ray, out float distance) && distance <= 4f;
     }
 
+    // Sample at display time and on release, independently of the 30 Hz gaze log.
+    bool TrayReadyFor(AMDKitchenItem item, Ray? aim)
+    {
+        Ray? gaze = TryGaze(out Ray ray) ? ray : null;
+        bool looking = GazeOnTray(item, gaze, Time.unscaledTimeAsDouble);
+        return looking || CanDropInTray(item, aim);
+    }
+
+    bool GazeOnTray(AMDKitchenItem item, Ray? gaze, double now)
+    {
+        // Include the front sign and a small calibration margin around the rim.
+        var tray = kitchen.Tray;
+        var zone = new Bounds(tray.position + Vector3.up * .015f,
+            tray.localScale + new Vector3(.12f, .12f, .12f));
+        if (gaze is Ray ray && ray.direction.sqrMagnitude > .5f &&
+            zone.IntersectRay(ray, out float distance) && distance <= 4f)
+        {
+            gazeTrayItem = item;
+            gazeTrayUntil = now + TrayGraceSeconds;
+            return true;
+        }
+        // Keep a brief blink or a controller release between frames from losing a hit.
+        return gazeTrayItem == item && now < gazeTrayUntil;
+    }
+
     void UpdateTrayFeedback()
     {
         AMDKitchenItem held = trial == Trial.Find
             ? Array.Find(kitchen.Pantry, item => item.isSelected)
             : null;
-        bool? ready = held == null ? null : CanDropInTray(held, held.HoldAim);
+        if (held == null) gazeTrayItem = null;
+        bool? ready = held == null ? null : TrayReadyFor(held, held.HoldAim);
         if (ready == trayReady)
             return;
 
@@ -1116,8 +1254,8 @@ public sealed class AMDKitchenStudy : MonoBehaviour
     static readonly Color Error = new Color32(255,107,90,255);
     static readonly Color Gold = AMDKitchenLayout.Yellow;
     static readonly string[] VisionNames = {
-        "Normal vision", "AMD · no help", "AMD · help stays put",
-        "AMD · help avoids blind spot", "AMD · sound help", "AMD · help follows gaze"
+        "Normal vision", "AMD · no aid", "AMD · fixed mode",
+        "AMD · adaptive mode", "AMD · speech aid", "AMD · aid beside the blind spot"
     };
     Canvas desktop;
     RectTransform sidebar;
@@ -1300,7 +1438,7 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         Fill(sidebar,Surface).raycastTarget = true;
         var stack = sidebar.gameObject.AddComponent<VerticalLayoutGroup>();
         stack.padding = new RectOffset(16,16,16,16);
-        stack.spacing = 5;
+        stack.spacing = 4;
         stack.childControlWidth = stack.childControlHeight = true;
         stack.childForceExpandHeight = false;
 
@@ -1331,7 +1469,10 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         });
 
         field.gameObject.SetActive(true);
-        Label(Row("Round",28),"<b>Round</b>",22);
+        var floorRow = Row("Floor height",34,true);
+        floorDown = Control(floorRow,"Floor down",()=>SetFloor(floorCm-5));
+        floorReset = Control(floorRow,"Center on mat",CenterOnMat);
+        floorUp = Control(floorRow,"Floor up",()=>SetFloor(floorCm+5));
         calibrationButton = Control(Row("Calibration",34),"",()=>calibrated=!calibrated);
         warning = Label(Row("Calibration reminder",23),"Calibrate HP before Free look or Start",17);
         warning.color = Gold;
@@ -1339,12 +1480,21 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         var task = Row("Task choices",44,true);
         tasks[0] = Control(task,"Find a package",()=>pendingTask=Trial.Find);
         tasks[1] = Control(task,"Read the bottle",()=>pendingTask=Trial.Bottle);
-        Label(Row("Vision",22),"Vision");
-        for (int i=0;i<choices.Length;i++)
+        void VisionChoice(Condition mode, string caption)
         {
-            int index = i;
-            choices[i] = Control(Row(VisionNames[i],32),VisionNames[i],()=>pendingCondition=(Condition)index);
+            int index = (int)mode;
+            choices[index] = Control(Row(VisionNames[index],32),caption,()=>pendingCondition=mode);
         }
+
+        Label(Row("Vision",22),"<b>Vision</b>");
+        VisionChoice(Condition.Normal,"Normal vision");
+        VisionChoice(Condition.NoAid,"AMD no aid");
+        Label(Row("Visual aid",22),"<b>Visual aid</b>");
+        VisionChoice(Condition.Fixed,"Fixed mode");
+        VisionChoice(Condition.Adaptive,"Adaptive mode");
+        VisionChoice(Condition.Follow,"Beside the blind spot");
+        Label(Row("Speech aid",22),"<b>Speech aid</b>");
+        VisionChoice(Condition.Sound,"Read aloud");
         Label(Row("Simulation",22),"<b>Simulation</b>");
         var eyesRow = Row("Eyes",40,true);
         Label(Node(eyesRow,"Eyes label"),"Eyes");
@@ -1382,9 +1532,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         diameter.navigation = new Navigation { mode = Navigation.Mode.None };
         diameter.onValueChanged.AddListener(v => Resize(v * .5f));
         var shapeRow = Row("Shape",40,true);
-        bumpsButton = Control(shapeRow,BumpNames[1],()=>Editing.bumps=(Editing.bumps+1)%BumpNames.Length);
-        shapeButton = Control(shapeRow,"Shape 1",()=>Editing.shape=(Editing.shape+1)%ShapeCount);
-        warpButton = Control(shapeRow,WarpNames[1],()=>Editing.warp=(Editing.warp+1)%WarpNames.Length);
+        bumpsButton = Control(shapeRow,BumpNames[1], CycleBumpiness);
+        shapeButton = Control(shapeRow,"Shape 1", CycleShape);
+        warpButton = Control(shapeRow,WarpNames[1], CycleWarp);
         var desktopEyeRow = Row("Desktop eye",40,true);
         Label(Node(desktopEyeRow,"Desktop eye label"),"Desktop");
         desktopEyes[0]=Control(desktopEyeRow,"Left eye",()=>desktopEye=0);
@@ -1480,6 +1630,9 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         }
         var k = Keyboard.current;
         if (k == null || idField.isFocused) return;
+        if (k.pageDownKey.wasPressedThisFrame) SetFloor(floorCm-5);
+        else if (k.pageUpKey.wasPressedThisFrame) SetFloor(floorCm+5);
+        else if (k.homeKey.wasPressedThisFrame) CenterOnMat();
         bool canResize = !gazeCheck.Active && pendingCondition != Condition.Normal;
         if (k.escapeKey.wasPressedThisFrame) StopDesktop();
         else if (k.oKey.wasPressedThisFrame) showOperatorOverlays = !showOperatorOverlays;
@@ -1528,6 +1681,10 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         Paint(freeButton,freeLook,ready);
         Paint(overlayButton,showOperatorOverlays,true);
         Paint(calibrationButton,calibrated,ready);
+        bool adjustFloor = kitchenRig != null && !gazeCheck.Active;
+        Paint(floorDown,false,adjustFloor && floorCm > -150);
+        Paint(floorReset,false,adjustFloor);
+        Paint(floorUp,false,adjustFloor && floorCm < 150);
         overlayButton.GetComponentInChildren<TMP_Text>().text = (showOperatorOverlays ? "[x] " : "[ ] ") + "Show operator overlays";
         calibrationButton.GetComponentInChildren<TMP_Text>().text = (calibrated ? "[x] " : "[ ] ") + "HP eye calibration done for this person";
         warning.enabled = !calibrated;
@@ -1548,9 +1705,10 @@ public sealed class AMDKitchenStudy : MonoBehaviour
         bumpsButton.GetComponentInChildren<TMP_Text>().text = BumpNames[editing.bumps];
         shapeButton.GetComponentInChildren<TMP_Text>().text = $"Shape {editing.shape + 1}";
         warpButton.GetComponentInChildren<TMP_Text>().text = WarpNames[editing.warp];
-        Paint(bumpsButton,false,ready && spots);
-        Paint(shapeButton,false,ready && spots);
-        Paint(warpButton,false,ready && spots);
+        bool canEditMask = spots && !gazeCheck.Active;
+        Paint(bumpsButton,false,canEditMask);
+        Paint(shapeButton,false,canEditMask);
+        Paint(warpButton,false,canEditMask);
         for(int i=0;i<desktopEyes.Length;i++) Paint(desktopEyes[i],i==desktopEye,true);
         // Magnifier view only for rounds whose help is the magnifier; Live only with follow help,
         // Label text only for the Read task.

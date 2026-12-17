@@ -44,8 +44,8 @@ internal sealed class AMDKitchenLog : IDisposable
         });
     }
 
-    internal void SizeChange(int id, double time, string eye, float size)
-        => Write(() => events?.WriteLine(FormattableString.Invariant($"{time:F3},{id},size_{eye}_deg,{size:0.#}")));
+    internal void SimulationChange(int id, double time, string key, float value)
+        => Write(() => events?.WriteLine(FormattableString.Invariant($"{time:F3},{id},{key},{value:0.##}")));
 
     internal void Gaze(int id, double time, Ray ray, string hit)
     {

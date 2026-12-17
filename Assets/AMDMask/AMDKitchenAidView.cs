@@ -153,6 +153,21 @@ internal readonly struct AMDKitchenAidView
         return false;
     }
 
+    internal float FitMagnifier(Vector3 gaze, out Pose anchor, out int slot)
+    {
+        const float distance = AMDKitchenLayout.MagnifierDistance;
+        Vector2 size = AMDKitchenLayout.MagnifierSize;
+        for (int step = 20; step >= 10; step--)
+        {
+            float scale = step / 20f;
+            if (TryBesideScotoma(gaze, size * scale, distance, -1, -1, out anchor, out slot))
+                return scale;
+        }
+        slot = 0;
+        anchor = BelowScotoma(gaze, size * .5f, distance);
+        return .5f;
+    }
+
     static Vector2 SlotVector(int slot) => slot switch { 0 => Vector2.down, 1 => Vector2.right, 2 => Vector2.left, _ => Vector2.up };
 
     /// <summary>Directly below the blind spot's padded lowest point, without any checks (used if no slot fits).</summary>
