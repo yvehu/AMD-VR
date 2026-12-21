@@ -1,7 +1,9 @@
 # AMD-VR
 
-Gaze-contingent simulation of central vision loss with a controller-triggered reading aid.
+An eye-tracked VR kitchen that simulates the central blind spot (scotoma) of age-related macular degeneration, with two everyday tasks (find a package, read a pill bottle) and visual and speech aids placed fixed, adaptive, or beside the blind spot.
 COMS E6173 (Columbia University), Yve Hu & Sheng Bai.
+
+Demo video: https://youtu.be/DvL7eQr2N3o
 
 ## AMDKitchen review
 
